@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "heat3d-ext-msfs"
+version = "0.1.0"
+description = "Microsoft Flight Simulator 2024 flight recorder for 3DHeat: SimConnect, read-only, every SimVar of every object"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = ["pyarrow>=14"]
+
+[project.optional-dependencies]
+test = ["pytest>=8.0"]
+
+[project.scripts]
+heat3d-msfs = "heat3d_ext_msfs.cli:main"
+
+[tool.setuptools]
+packages = ["heat3d_ext_msfs", "heat3d_ext_msfs.app"]
+
+[tool.setuptools.package-data]
+heat3d_ext_msfs = ["data/*.json"]
+"heat3d_ext_msfs.app" = ["assets/*"]

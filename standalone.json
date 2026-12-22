@@ -1,0 +1,7 @@
+{
+  "spec": "heat3d_ext_msfs.standalone_spec",
+  "collect_submodules": ["pyarrow"],
+  "platforms": {
+    "windows-x64": {"build": true, "tested": false, "note": "MSFS 2024 (Steam and Microsoft Store); needs SimConnect.dll from the MSFS 2024 SDK; tested on synthetic SimConnect messages only"}
+  }
+}

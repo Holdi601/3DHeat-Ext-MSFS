@@ -1,0 +1,15 @@
+__pycache__/
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+dist-standalone/
+.claude/
+
+# Recordings, captures and the sim's own files never belong here (nor the SDK's SimConnect.dll).
+*.3dheat
+*.parquet
+*.bin
+*.dll
+*.flt
+*.pln
