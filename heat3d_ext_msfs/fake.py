@@ -33,6 +33,9 @@ class FakeSim:
         self.events: dict[str, int] = {}
         self.client_events: dict[str, int] = {}
         self.groups: dict[int, int] = {}
+        self.maskable: dict[int, bool] = {}       # client event -> maskable
+        self.priorities: dict[int, int] = {}      # group -> priority
+        self.name = ""
         self.objects: dict[int, dict] = {1: {"type": "AIRCRAFT", "vals": {}}}
         self.user = 1
         self.frames = 0
@@ -51,11 +54,14 @@ class FakeSim:
 
     def open(self, name: str) -> bool:
         self.opened = True
+        self.name = name
+        self.calls.append("Open")
         self.queue.append(sc.pack(sc.RECV["OPEN"], _s("KittyHawk", 256) + struct.pack("<8I", 12, 1, 0, 0, 12, 1, 0, 0)))
         return True
 
     def close(self) -> None:
         self.opened = False
+        self.calls.append("Close")
 
     def wait(self, seconds: float) -> None:
         pass
@@ -109,11 +115,13 @@ class FakeSim:
         self.client_events[name] = event
         return self._sid("MapClientEventToSimEvent")
 
-    def add_to_group(self, group, event):
+    def add_to_group(self, group, event, maskable: bool = False):
         self.groups[event] = group
+        self.maskable[event] = maskable
         return self._sid("AddClientEventToNotificationGroup")
 
     def group_priority(self, group, priority):
+        self.priorities[group] = priority
         return self._sid("SetNotificationGroupPriority")
 
     def request_system_state(self, request, state):
@@ -142,17 +150,23 @@ class FakeSim:
 
     def add_object(self, obj: int, objtype: str = "AIRCRAFT", vals: dict | None = None, announce: bool = True) -> None:
         self.objects[obj] = {"type": objtype, "vals": dict(vals or {})}
-        if announce and "ObjectAdded" in self.events:
+        if announce:
+            self._added(obj, objtype)
+
+    def _added(self, obj: int, objtype: str) -> None:
+        if "ObjectAdded" in self.events:
             self.queue.append(sc.pack_event(self.events["ObjectAdded"], obj, rid="EVENT_OBJECT_ADDREMOVE",
                                             extra=struct.pack("<I", sc.OBJTYPE[objtype])))
 
     def remove_object(self, obj: int) -> None:
-        o = self.objects.pop(obj)
+        self._removed(obj, self.objects.pop(obj)["type"])
+
+    def _removed(self, obj: int, objtype: str) -> None:
         for rid in [r for r, q in self.requests.items() if q["obj"] == obj]:
             self.requests.pop(rid)
         if "ObjectRemoved" in self.events:
             self.queue.append(sc.pack_event(self.events["ObjectRemoved"], obj, rid="EVENT_OBJECT_ADDREMOVE",
-                                            extra=struct.pack("<I", sc.OBJTYPE[o["type"]])))
+                                            extra=struct.pack("<I", sc.OBJTYPE[objtype])))
 
     def fire(self, name: str, data: int = 0, filename: str | None = None) -> None:
         if name not in self.events:
@@ -171,7 +185,9 @@ class FakeSim:
         self.queue.append(sc.pack(sc.RECV["FLOW_EVENT"], struct.pack("<I", sc.FLOW_EVENTS.index(name)) + _s(path, 256)))
 
     def key(self, name: str, data: int = 0) -> None:
-        eid = self.client_events[name]
+        eid = self.client_events.get(name)
+        if eid is None:
+            return
         self.queue.append(sc.pack_event(eid, data, group=self.groups.get(eid, 0)))
 
     def input_event(self, hash_: int, value: float) -> None:
@@ -202,3 +218,68 @@ class FakeSim:
             if items:
                 self.queue.append(sc.pack_data(rid, obj, q["define"], items, tagged=bool(q["flags"] & sc.FLAG_TAGGED),
                                                flags=q["flags"]))
+
+
+class FakeHub:
+    """One sim with several SimConnect clients open at once (ours, a second recorder, a Tacview-like add-on).
+
+    The world (objects, values) is shared; every client keeps its own definitions, requests and subscriptions, as
+    SimConnect does. Key events go to the clients' notification groups by priority (lower number first); a maskable
+    group stops the event for every group after it, the only way one client can take an event from another.
+    """
+
+    def __init__(self):
+        self.clients: list[FakeSim] = []
+        self.objects: dict[int, dict] = {1: {"type": "AIRCRAFT", "vals": {}}}
+        self.masked: list[tuple[str, str]] = []   # (event, client name that masked it)
+
+    def client(self, **kw) -> FakeSim:
+        c = FakeSim(**kw)
+        c.objects = self.objects
+        self.clients.append(c)
+        return c
+
+    def _open(self) -> list[FakeSim]:
+        return [c for c in self.clients if c.opened]
+
+    def set(self, obj: int, vals: dict[str, Any]) -> None:
+        self.objects.setdefault(obj, {"type": "AIRCRAFT", "vals": {}})["vals"].update(vals)
+
+    def add_object(self, obj: int, objtype: str = "AIRCRAFT", vals: dict | None = None) -> None:
+        self.objects[obj] = {"type": objtype, "vals": dict(vals or {})}
+        for c in self._open():
+            c._added(obj, objtype)
+
+    def remove_object(self, obj: int) -> None:
+        objtype = self.objects.pop(obj)["type"]
+        for c in self._open():
+            c._removed(obj, objtype)
+
+    def fire(self, name: str, data: int = 0) -> None:
+        for c in self._open():
+            c.fire(name, data)
+
+    def frame_event(self, fps: float = 30.0) -> None:
+        for c in self._open():
+            c.frame_event(fps)
+
+    def flow_event(self, name: str, path: str = "") -> None:
+        for c in self._open():
+            if c.flow:
+                c.flow_event(name, path)
+
+    def key(self, name: str, data: int = 0) -> None:
+        takers = []
+        for c in self._open():
+            eid = c.client_events.get(name)
+            if eid is not None and eid in c.groups:
+                takers.append((c.priorities.get(c.groups[eid], 2000000000), c, eid))
+        for _prio, c, eid in sorted(takers, key=lambda t: t[0]):
+            c.key(name, data)
+            if c.maskable.get(eid):
+                self.masked.append((name, c.name))
+                return
+
+    def frame(self) -> None:
+        for c in self._open():
+            c.frame()

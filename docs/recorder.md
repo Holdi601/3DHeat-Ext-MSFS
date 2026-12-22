@@ -53,6 +53,15 @@ Settings (`%LOCALAPPDATA%\3DHeat\recorders\msfs\config.json`, written by the app
 | Airports | RequestFacilitiesList (airports) | names the flight by the departure airport |
 | Refusals | exceptions mapped to the call by GetLastSentPacketID | a refused SimVar is asked again with the docs' unit, then `number` |
 
+### Next to Tacview and other add-ons
+
+The recorder is one more SimConnect client named "3DHeat MSFS recorder". It opens the default local connection
+(config index 0), needs no SimConnect.xml or SimConnect.cfg change and no port of its own, and claims nothing: no
+input or menu, no text, no AI, no freeze, no reserved keys. Its key-event groups are never maskable and sit at the
+lowest priority, so every other client gets each event first and keeps it. Tacview, a second recorder or any other
+add-on run beside it unchanged. Tests: `test_read_only_calls_only`, `test_one_more_client_beside_others`,
+`test_two_recorders_beside_a_tacview_like_client`, `test_a_masking_client_keeps_its_events`.
+
 ## Inventory (generic recording)
 
 `heat3d_ext_msfs/data/inventory.json` is built by `tools/build_inventory.py` from the MSFS 2024 SDK documentation

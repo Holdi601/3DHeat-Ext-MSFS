@@ -14,7 +14,7 @@ import pytest
 from heat3d_ext_msfs import capture, config, inventory
 from heat3d_ext_msfs import simconnect as sc
 from heat3d_ext_msfs.convert import convert
-from heat3d_ext_msfs.fake import FakeSim
+from heat3d_ext_msfs.fake import FakeHub, FakeSim
 from heat3d_ext_msfs.recorder import Recorder
 
 T0 = 1_766_400_000.0  # 2025-12-22
@@ -99,6 +99,144 @@ def test_read_only_calls_only():
     assert re.search(r'"AddClientEventToNotificationGroup", group, event, 0\)', src)
     calls = set(re.findall(r'_call\("(\w+)"', src))
     assert calls <= allowed
+    assert ALLOWED_CALLS == allowed
+
+
+#: Every SimConnect call the recorder may make: data reads, subscriptions, notifications. Nothing that writes to
+#: the sim, claims input, shows menus/text, creates AI, freezes objects or changes the sim's state.
+ALLOWED_CALLS = {"Open", "Close", "GetNextDispatch", "AddToDataDefinition", "RequestDataOnSimObject",
+                 "RequestDataOnSimObjectType", "SubscribeToSystemEvent", "SubscribeToFlowEvent",
+                 "MapClientEventToSimEvent", "AddClientEventToNotificationGroup", "SetNotificationGroupPriority",
+                 "RequestSystemState", "RequestFacilitiesList", "EnumerateInputEvents", "SubscribeInputEvent",
+                 "GetLastSentPacketID"}
+
+
+def _code_words(pkg: Path) -> list[str]:
+    """Every name, attribute and string constant in the package's code (docstrings left out: they may name what
+    the recorder does not do)."""
+    import ast
+
+    words = []
+    for f in sorted(pkg.rglob("*.py")):
+        tree = ast.parse(f.read_text(encoding="utf-8"))
+        docs = {id(n.body[0].value) for n in ast.walk(tree)
+                if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and n.body
+                and isinstance(n.body[0], ast.Expr) and isinstance(getattr(n.body[0], "value", None), ast.Constant)}
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Name):
+                words.append(n.id)
+            elif isinstance(n, ast.Attribute):
+                words.append(n.attr)
+            elif isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs:
+                words.append(n.value)
+    return words
+
+
+def test_one_more_client_beside_others():
+    """Tacview and any other add-on keep working: we open as a plain local client with our own name (config index
+    0, no SimConnect.cfg/.xml, no port), and never take an event from another client."""
+    pkg = Path(sc.__file__).parent
+    src = "\n".join(f.read_text(encoding="utf-8") for f in sorted(pkg.glob("*.py")))
+    code = _code_words(pkg)
+    assert '"Open"](ctypes.byref(self.handle), name.encode("ascii"), None, 0, self.event, 0)' in src
+    assert not [w for w in code if "SimConnect.cfg" in w or "SimConnect.xml" in w]
+    for word in ("GROUP_PRIORITY_HIGHEST", "GROUP_PRIORITY_STANDARD",
+                 "GROUP_PRIORITY_DEFAULT", "SetDataOnSimObject", "TransmitClientEvent", "MapInputEventToClientEvent",
+                 "SetInputGroupState", "RequestReservedKey", "MenuAdd", "SimConnect_Text", "AICreate", "AIRemove",
+                 "AIRelease", "AISetAircraftFlightPlan", "SetSystemState", "FlightLoad", "FlightSave", "FlightPlanLoad",
+                 "SetClientData", "CreateClientData", "SetInputEvent", "CameraSetRelative6DOF", "Freeze", "FREEZE"):
+        assert word not in code, word
+    assert "GROUP_PRIORITY_LOWEST = 4000000000" in src
+
+
+def _tee(client):
+    seen = []
+    take = client.messages
+
+    def messages(limit=5000):
+        out = take(limit)
+        seen.extend(sc.decode(m) for m in out)
+        return out
+
+    client.messages = messages
+    return seen
+
+
+def test_two_recorders_beside_a_tacview_like_client(tmp_path):
+    """Our recorder twice plus a Tacview-like client on one sim: all open at once, all get their data and events,
+    our calls stay on the allowed list, our groups are non-maskable at the lowest priority."""
+    hub = FakeHub()
+    tacview = hub.client()
+    assert tacview.open("Tacview")
+    tacview.subscribe_system_event(1, "Frame")
+    tacview.add_to_definition(1, "PLANE LATITUDE", "degrees", sc.DATATYPES["FLOAT64"], 0)
+    tacview.request_data(1, 1, sc.OBJECT_ID_USER, sc.PERIOD_SIM_FRAME)
+    tacview.map_event(5, "GEAR_TOGGLE")
+    tacview.add_to_group(3, 5)
+    tacview.group_priority(3, 1900000000)  # SIMCONNECT_GROUP_PRIORITY_STANDARD
+    tv_seen = _tee(tacview)
+    clock = Clock()
+    finished: list[Path] = []
+    ours = [hub.client(), hub.client()]
+    seen = [_tee(c) for c in ours]
+    recs = [Recorder(lambda c=c: c, {}, captures=tmp_path / "caps", on_flight_end=finished.append, clock=clock,
+                     log=lambda s: None) for i, c in enumerate(ours)]
+    assert all(r.connect() for r in recs)
+    assert all(c.opened for c in hub.clients) and ours[0].name == ours[1].name == "3DHeat MSFS recorder"
+    hub.set(1, user_at(48.69, 9.22, 380, True))
+    frames = 40
+    for i in range(frames):
+        if i == 10:
+            hub.add_object(9, "BOAT", {"PLANE LATITUDE": 48.6, "PLANE LONGITUDE": 9.1})
+            hub.key("GEAR_TOGGLE", 0)
+        hub.set(1, {"PLANE LATITUDE": 48.69 + i * 1e-4})
+        hub.frame_event(30.0)
+        hub.frame()
+        tacview.messages()
+        for r in recs:
+            r.poll()
+        clock.t += 1 / 30
+    hub.flow_event("FLIGHT_END")
+    for r in recs:
+        r.poll()
+    # Tacview: every frame's data, every Frame event and its key event, untouched by us
+    assert sum(m["kind"] == "simobject_data" for m in tv_seen) == frames
+    assert sum(m["kind"] == "event_frame" for m in tv_seen) == frames
+    assert [m["event"] for m in tv_seen if m["kind"] == "event"] == [5]
+    assert hub.masked == []
+    for c, got in zip(ours, seen):
+        assert set(c.calls) <= ALLOWED_CALLS
+        assert c.priorities and set(c.priorities.values()) == {sc.GROUP_PRIORITY_LOWEST}
+        assert c.maskable and not any(c.maskable.values())
+        gear = c.client_events["GEAR_TOGGLE"]
+        assert [m for m in got if m["kind"] == "event" and m["event"] == gear]
+        assert any(m["kind"] == "event_object_addremove" for m in got)
+    assert len(finished) == 2
+    paths = [convert(f, tmp_path / "out", log=lambda s: None) for f in finished]
+    assert all(p is not None and p.suffix == ".3dheat" for p in paths) and paths[0] != paths[1]
+
+
+def test_a_masking_client_keeps_its_events(tmp_path):
+    """A client that masks a key event at a higher priority gets it first and keeps it; ours, at the lowest
+    priority and never maskable, comes last and never takes an event away from anyone."""
+    hub = FakeHub()
+    other = hub.client()
+    other.open("Some add-on")
+    other.map_event(5, "GEAR_TOGGLE")
+    other.add_to_group(3, 5, maskable=True)
+    other.group_priority(3, 10000000)  # SIMCONNECT_GROUP_PRIORITY_HIGHEST_MASKABLE
+    other_seen = _tee(other)
+    ours = hub.client()
+    seen = _tee(ours)
+    rec = Recorder(lambda: ours, {}, captures=tmp_path / "caps", clock=Clock(), log=lambda s: None)
+    assert rec.connect()
+    hub.key("GEAR_TOGGLE", 0)
+    other.messages()
+    rec.poll()
+    assert [m["event"] for m in other_seen if m["kind"] == "event"] == [5]
+    gear = ours.client_events["GEAR_TOGGLE"]
+    assert not [m for m in seen if m["kind"] == "event" and m["event"] == gear]
+    assert hub.masked == [("GEAR_TOGGLE", "Some add-on")]
 
 
 def test_inventory_is_complete_and_valid():
