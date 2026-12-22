@@ -281,3 +281,20 @@ def test_app_model_headless():
     from heat3d_ext_msfs import cli
 
     assert cli.main(["inventory", "--json"]) == 0
+
+
+def test_block_refused_whole_is_split_down_to_the_bad_value(tmp_path):
+    clock = Clock()
+    sim = FakeSim(refuse_blocks_with={"AUTOPILOT MASTER"})
+    rec = Recorder(lambda: sim, {"own_full": "frame", "values_per_block": 64}, captures=tmp_path / "caps", clock=clock,
+                   log=lambda s: None)
+    rec.connect()
+    sim.set(1, user_at(10.0, 20.0, 5, True, **{"AUTOPILOT MASTER": 1.0, "TITLE": "X"}))
+    for _ in range(12):
+        fly(sim, rec, clock, 3)
+    bad = [d for d in rec.datums.values() if d.var == "AUTOPILOT MASTER" and d.define in rec.defines["user"] + [0]]
+    rejected = [d for d in rec.datums.values() if d.var == "AUTOPILOT MASTER" and d.rejected == "block refused"]
+    assert rejected and not bad
+    # every other value of the refused block is still asked for and served
+    served = {var for q in sim.requests.values() if q["obj"] == 0 for _d, var, _t in sim.defs.get(q["define"], [])}
+    assert "TITLE" in served and "AUTOPILOT MASTER" not in served

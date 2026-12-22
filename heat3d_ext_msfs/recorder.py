@@ -37,6 +37,9 @@ KEY0, KEY_GROUP0, KEYS_PER_GROUP = 10_000, 10, 250
 STATE_REQ0, AIRPORT_REQ, INPUT_REQ, SCAN_REQ0 = 50, 60, 61, 70
 DATA_REQ0 = 1_000
 AIR_TYPES = ("AIRCRAFT", "HELICOPTER", "HOT_AIR_BALLOON", "USER")
+#: Exceptions on a request that mean "something in the block", not "too many": the block is split.
+SPLIT_ON = {"NAME_UNRECOGNIZED", "DATA_ERROR", "INVALID_DATA_TYPE", "INVALID_DATA_SIZE", "DEFINITION_ERROR",
+            "SIZE_MISMATCH", "UNRECOGNIZED_ID_IN_DEFINITION"}
 
 
 @dataclass
@@ -103,6 +106,7 @@ class Recorder:
         self.handle_us: list[float] = []
         self.key_names: dict[int, str] = {}
         self.features: dict[str, bool] = {}
+        self.split_done: set[int] = set()
 
     # ---------------------------------------------------------------- capture
 
@@ -376,6 +380,8 @@ class Recorder:
             return
         if what[0] != "datum":
             self.journal("refused", what=what[0], detail=what[1], why=m["name"])
+            if what[0] == "request" and m["name"] in SPLIT_ON:
+                self._split(what[1]["define"])
             return
         if what[0] == "datum":
             d = self.datums.get(what[1])
@@ -385,6 +391,39 @@ class Recorder:
             self.journal("reject", datum=d.id, var=d.var, unit=d.unit, why=m["name"], index=m["index"])
             if d.item is not None and d.attempt < 2:
                 self.retry.append(d)
+
+    def _split(self, define: int) -> None:
+        """A block the sim refused as a whole (a bad value in it, if the sim reports it on the request and not on
+        the item): its values again in four smaller blocks, down to one value each; a single value refused is
+        rejected. The old block's requests end."""
+        if define in self.split_done or define in (CORE_DEF, SCAN_DEF):
+            return
+        self.split_done.add(define)
+        cls = next((k for k, v in self.defines.items() if define in v), None)
+        if cls is None:
+            return
+        ds = [d for d in self.datums.values() if d.define == define and not d.rejected and d.item is not None]
+        for rid, (obj, dfn, _rate) in list(self.requests.items()):
+            if dfn == define:
+                self.client.request_data(rid, define, obj, sc.PERIOD_NEVER, 0, 0)
+                self.requests.pop(rid)
+        self.defines[cls].remove(define)
+        if len(ds) <= 1:
+            for d in ds:
+                d.rejected = "block refused"
+                self.journal("reject", datum=d.id, var=d.var, unit=d.unit, why="block refused", index=0)
+            return
+        size = max(1, len(ds) // 4)
+        for part in [ds[i:i + size] for i in range(0, len(ds), size)]:
+            nd = self.next_define[cls]
+            self.next_define[cls] += 1
+            for d in part:
+                self._add(nd, d.var, d.unit, d.datatype, d.item, d.attempt)
+            self.defines[cls].append(nd)
+            for o in list(self.objects.values()):
+                if not o.gone and o.cls == cls:
+                    o.requests.append(self._request(o.id, nd, self._rates(cls)[1]))
+        self.journal("split", define=define, values=len(ds), into=size)
 
     def _retry(self) -> None:
         """Refused SimVars again in a definition of their own: the doc's unit, then `number`."""

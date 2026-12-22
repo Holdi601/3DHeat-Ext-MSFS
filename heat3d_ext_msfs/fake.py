@@ -18,9 +18,12 @@ def _s(text: str, n: int) -> bytes:
 
 class FakeSim:
     def __init__(self, refuse: set[str] | None = None, refuse_units: set[tuple[str, str]] | None = None,
-                 states: dict[str, str] | None = None, airports: list[tuple[str, float, float]] | None = None):
+                 states: dict[str, str] | None = None, airports: list[tuple[str, float, float]] | None = None,
+                 refuse_blocks_with: set[str] | None = None):
         self.refuse = refuse or set()
         self.refuse_units = refuse_units or set()
+        #: Names accepted in a definition but refused on the request of the whole block (the other way a sim may say it).
+        self.refuse_blocks_with = refuse_blocks_with or set()
         self.states = states or {"Sim": "", "FlightLoaded": "", "FlightPlan": "", "AircraftLoaded": "", "DialogMode": ""}
         self.airports = airports or []
         self.queue: list[bytes] = []
@@ -73,6 +76,10 @@ class FakeSim:
 
     def request_data(self, request, define, obj, period, flags=0, interval=0):
         sid = self._sid("RequestDataOnSimObject")
+        if period != sc.PERIOD_NEVER and any(v.split(":")[0] in self.refuse_blocks_with
+                                             for _d, v, _t in self.defs.get(define, [])):
+            self.queue.append(sc.pack(sc.RECV["EXCEPTION"], struct.pack("<III", 7, sid, 0)))
+            return sid
         if period == sc.PERIOD_NEVER:
             self.requests.pop(request, None)
         else:

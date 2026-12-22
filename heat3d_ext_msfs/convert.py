@@ -106,7 +106,10 @@ class Converter:
         self.flt_paths: list[str] = []
         self.open_msg: dict = {}
         self.multiplayer = False
-        self.event_rows: list[dict] = []
+        self.ev: dict[str, list] = {c: [] for c, _k in self.EVENT_COLS}
+        self.events_writer = None
+        self.events_rows = 0
+        self.events_path: Path | None = None
         self.ends: list[str] = []
         self.refused: list[dict] = []
         self._size_cache: dict | None = None
@@ -323,9 +326,36 @@ class Converter:
 
     def _event(self, t: float, event: str, name: str = "", obj: str = "", value: Any = None, detail: str = "",
                old: Any = None, new: Any = None) -> None:
-        self.event_rows.append({"Time": t, "Object": obj, "Event": event, "Name": name,
-                                "Value": "" if value is None else value, "Old": "" if old is None else str(old),
-                                "New": "" if new is None else str(new), "Detail": detail})
+        e = self.ev
+        e["Time"].append(t)
+        e["Object"].append(obj)
+        e["Event"].append(event)
+        e["Name"].append(name)
+        num = isinstance(value, (int, float)) and not isinstance(value, bool)
+        e["Value"].append(float(value) if num else (1.0 if value is True else 0.0 if value is False else math.nan))
+        e["Text"].append("" if value is None or num or isinstance(value, bool) else str(value))
+        e["Old"].append("" if old is None else str(old))
+        e["New"].append("" if new is None else str(new))
+        e["Detail"].append(detail or "")
+        if len(e["Time"]) >= 200_000:
+            self._flush_events()
+
+    EVENT_COLS = (("Time", "f"), ("Object", "s"), ("Event", "s"), ("Name", "s"), ("Value", "f"), ("Text", "s"),
+                  ("Old", "s"), ("New", "s"), ("Detail", "s"))
+
+    def _flush_events(self) -> None:
+        """Rows at no place, streamed in chunks (key and axis events of a long flight are many)."""
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        if not self.ev["Time"]:
+            return
+        schema = pa.schema([(c, pa.float64() if k == "f" else pa.string()) for c, k in self.EVENT_COLS])
+        if self.events_writer is None:
+            self.events_writer = pq.ParquetWriter(str(self.events_path), schema, compression="zstd", compression_level=9)
+        self.events_writer.write_table(pa.table({c: self.ev[c] for c, _k in self.EVENT_COLS}, schema=schema))
+        self.events_rows += len(self.ev["Time"])
+        self.ev = {c: [] for c, _k in self.EVENT_COLS}
 
     def _changes(self, lf: Life, t: float, vals: dict[str, Any]) -> None:
         """Full-inventory values of one message: props rows, state columns, failure / state events."""
@@ -572,6 +602,7 @@ class Converter:
              ("Text", pa.string())]), compression="zstd", compression_level=9)
         self.packets = {"Time": [], "Kind": [], "Bytes": []}
         self.packets_rows = 0
+        self.events_path = work / f"{stem}.events.parquet"
         self.packets_writer = pq.ParquetWriter(str(work / f"{stem}.packets.parquet"), pa.schema(
             [("Time", pa.float64()), ("Kind", pa.string()), ("Bytes", pa.binary())]),
             compression="zstd", compression_level=9)
@@ -599,7 +630,9 @@ class Converter:
         self.props_writer.close()
         self._flush_packets()
         self.packets_writer.close()
-        simtable.write_events(work, stem, self.event_rows)
+        self._flush_events()
+        if self.events_writer is not None:
+            self.events_writer.close()
         simtable.write_side(work, stem, "units", [self._unit_row(lf) for lf in self.all_lives])
         simtable.write_raw(work, stem, journal)
         doc = self._match_doc(name, mp, map_how, mode, typ, started)
@@ -687,7 +720,7 @@ class Converter:
                                                                             a["lat"], a["lon"]))[:20]
             if self.first_fix else [],
             "files": [{"state": f.get("state"), "path": f.get("path")} for f in self.files],
-            "rows": {"table": self.rows, "props": self.props_rows, "events": len(self.event_rows),
+            "rows": {"table": self.rows, "props": self.props_rows, "events": self.events_rows,
                      "packets": self.packets_rows},
         }
 
