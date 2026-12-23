@@ -665,3 +665,24 @@ def test_plugin_manifest_names_this_tool():
         exts = {e.lstrip(".") for e in real.replays.extensions}
         pats = {p.split("*.")[-1] for r in m.get("replays", []) for p in r["patterns"]}
         assert exts <= pats, f"plugin.json lists the replay files {sorted(pats)}, the tool reads {sorted(exts)}"
+
+
+def test_matches_go_where_the_library_lists_them(tmp_path, monkeypatch):
+    """
+    A converter's "where the matches go" (replays, recorded flights and missions alike) is the library's own folder
+    for its game, `paths.converted_dir`: the user finds what it wrote in the Library without adding a folder.
+    """
+    assert app_paths.converted_dir("g") == tmp_path / "converted" / "g"  # beside HEAT3D_LEVELS (the fixture's)
+    monkeypatch.delenv("HEAT3D_LEVELS")
+    monkeypatch.setenv("HEAT3D_DATA_DIR", str(tmp_path / "data"))
+    assert app_paths.converted_dir("g") == tmp_path / "data" / "converted" / "g"
+    monkeypatch.setenv("HEAT3D_LEVELS", str(tmp_path / "levels"))
+    spec = importlib.import_module(CFG["spec"]).SPEC
+    # A replay reader names its game; a recorder's folder is that of the game its files say (checked by its own tests).
+    games = {spec.replays.game} if spec.replays is not None else set()
+    root = app_paths.converted_dir("x").parent
+    for task in spec.tasks:
+        for i in task.inputs:
+            if i.key == "out" and i.kind == "folder":
+                got = Path(i.default(app_paths.levels_dir()) if callable(i.default) else i.default)
+                assert got.parent == root and (not games or got.name in games), (task.id, got)

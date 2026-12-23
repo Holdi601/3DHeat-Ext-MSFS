@@ -32,7 +32,7 @@ Command line:
 `record` waits for the sim, connects (again after every restart), and writes a raw capture per flight to
 `%LOCALAPPDATA%\3DHeat\recorders\msfs\captures\`. When a flight ends (flight end or back to the main menu, another
 flight loaded, the sim closing, the recorder stopping) a converter process makes the `.3dheat`:
-`%LOCALAPPDATA%\3DHeat\recordings\msfs\<Map>\<Map>_<Mode>_<Type>_<date>-<id>.3dheat`. A capture left by a recorder
+`%LOCALAPPDATA%\3DHeat\converted\msfs\<Map>\<Map>_<Mode>_<Type>_<date>-<id>.3dheat`. A capture left by a recorder
 that was killed or crashed is converted the next time `record`, `convert --all` or `watch` runs.
 
 Settings (`%LOCALAPPDATA%\3DHeat\recorders\msfs\config.json`, written by the app's choices): the four rates,

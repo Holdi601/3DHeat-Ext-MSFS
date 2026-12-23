@@ -39,6 +39,20 @@ def levels_dir() -> Path:
     return Path(given) if given else data_dir() / "levels"
 
 
+def converted_dir(game: str) -> Path:
+    """
+    Where the 3DHeat library puts and lists a game's converted matches, by its own rule
+    (native/crates/library/src/lib.rs `Settings::default`, jobs.rs `output_dir.join(game)`):
+    `converted/<game>` beside the levels folder when `HEAT3D_LEVELS` is set, else in the app's data folder
+    (`HEAT3D_DATA_DIR`, else `<data>`). A converter's "where the matches go" defaults to it, so what it writes
+    shows up in the app by itself. `game` is the game's key (`warthunder`, `readyornot`).
+    """
+    given = os.environ.get("HEAT3D_LEVELS", "").strip()
+    data = os.environ.get("HEAT3D_DATA_DIR", "").strip()
+    base = Path(given).parent if given else Path(data) if data else data_dir()
+    return base / "converted" / game
+
+
 def settings_file(tool_id: str) -> Path:
     return data_dir() / "extractors" / "settings" / f"{tool_id}.json"
 

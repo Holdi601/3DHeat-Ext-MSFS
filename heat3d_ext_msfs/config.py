@@ -51,9 +51,10 @@ def captures_dir() -> Path:
 
 
 def recordings_dir() -> Path:
-    from .app.paths import data_dir as d
+    """Where converted flights go: the 3DHeat library's own folder for the game (it lists them by itself)."""
+    from .app.paths import converted_dir
 
-    return d() / "recordings" / "msfs"
+    return converted_dir("msfs")
 
 
 def load(path: Path | None = None) -> dict:
