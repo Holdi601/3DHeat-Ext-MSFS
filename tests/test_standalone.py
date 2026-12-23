@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import struct
 import tarfile
 import time
 import zipfile
@@ -44,7 +45,7 @@ def fake_spec(game: Path):
     def extract(root: Path, m, out: Path, log):
         dest = out / m.id / f"{m.id}.glb"
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(m.sources[0].read_bytes())
+        dest.write_bytes(glb(m.sources[0].read_bytes()))
         log(f"ok {dest}")
         return [dest]
 
@@ -54,6 +55,14 @@ def fake_spec(game: Path):
                    build=lambda root: (root / "build.txt").read_text().strip())
     return S.Spec("heat3d-fake", "Fake", "Holdi601/3DHeat-Fake", "1.0.0", tools={}, default_tool="",
                   games=[g], module="x")
+
+
+def glb(payload: bytes) -> bytes:
+    """A whole glTF 2.0 binary carrying `payload` (an extract's .glb output; the app refuses broken ones)."""
+    js = b'{"asset":{"version":"2.0"}}' + b" " * 1
+    b = payload + b"\0" * (-len(payload) % 4)
+    body = struct.pack("<II", len(js), 0x4E4F534A) + js + struct.pack("<II", len(b), 0x004E4942) + b
+    return struct.pack("<4sII", b"glTF", 2, 12 + len(body)) + body
 
 
 def age(path: Path, seconds: float) -> None:
@@ -146,7 +155,7 @@ def test_untracked_extract_counts_as_outdated(tmp_path, capsys):
     (game / "maps" / "alpha.map").write_bytes(b"a")
     out = tmp_path / "levels" / "fake" / "alpha"
     out.mkdir(parents=True)
-    (out / "alpha.glb").write_bytes(b"old")
+    (out / "alpha.glb").write_bytes(glb(b"old"))
     age(out / "alpha.glb", 3600)  # older than the game file it was made from
     _, text = run(fake_spec(game), "status", "--json", capsys=capsys)
     assert json.loads(text)["games"][0]["maps"][0]["state"] == "outdated"
@@ -159,7 +168,7 @@ def test_untracked_extract_newer_than_its_sources_counts_as_current(tmp_path, ca
     for m in ("alpha", "bravo"):
         age(game / "maps" / f"{m}.map", 7200)
         (out / m).mkdir(parents=True)
-        (out / m / f"{m}.glb").write_bytes(b"old")
+        (out / m / f"{m}.glb").write_bytes(glb(b"old"))
     age(out / "bravo" / "bravo.glb", 9000)  # older than bravo.map: outdated
     spec = fake_spec(game)
     _, text = run(spec, "status", "--json", capsys=capsys)
@@ -172,11 +181,11 @@ def test_untracked_extract_newer_than_its_sources_counts_as_current(tmp_path, ca
     assert not (out / app_manifest.NAME).exists()  # not recorded
     # neither extract --outdated nor the unattended check replaces an untracked current output
     run(spec, "extract", "--outdated", capsys=capsys)
-    assert (out / "alpha" / "alpha.glb").read_bytes() == b"old" and (out / "bravo" / "bravo.glb").read_bytes() == b"bravo" * 4
-    (out / "alpha" / "alpha.glb").write_bytes(b"old")
+    assert (out / "alpha" / "alpha.glb").read_bytes() == glb(b"old") and (out / "bravo" / "bravo.glb").read_bytes() == glb(b"bravo" * 4)
+    (out / "alpha" / "alpha.glb").write_bytes(glb(b"old"))
     _, text = run(spec, "check-new", "--json", "--auto-extract", capsys=capsys)
     assert json.loads(text)["games"][0]["auto_extracted"] == []
-    assert (out / "alpha" / "alpha.glb").read_bytes() == b"old"
+    assert (out / "alpha" / "alpha.glb").read_bytes() == glb(b"old")
 
 
 def test_adopt_hook_decides_untracked_entries(tmp_path, capsys, quiet):
@@ -184,7 +193,7 @@ def test_adopt_hook_decides_untracked_entries(tmp_path, capsys, quiet):
     out = tmp_path / "levels" / "fake"
     for m in ("alpha", "bravo", "charlie", "delta"):
         (out / m).mkdir(parents=True)
-        (out / m / f"{m}.glb").write_bytes(b"old")
+        (out / m / f"{m}.glb").write_bytes(glb(b"old"))
         age(out / m / f"{m}.glb", 3600)  # by the times alone all four would be outdated
     (out / "catalog.json").write_text(json.dumps({"items": []}))
     answers = {"alpha": ("1.0.0", "current"), "bravo": ("0.5.0", "current"), "charlie": ("1.0.0", "changed"),
@@ -559,7 +568,7 @@ def test_check_new_auto_extract_is_additive_only(tmp_path, capsys, quiet):
     (game / "maps" / "charlie.map").write_bytes(b"c")
     old = tmp_path / "levels" / "fake" / "bravo" / "bravo.glb"  # extracted before manifests, older: outdated
     old.parent.mkdir(parents=True)
-    old.write_bytes(b"old")
+    old.write_bytes(glb(b"old"))
     age(old, 3600)
     alpha = tmp_path / "levels" / "fake" / "alpha" / "alpha.glb"
     before = alpha.read_bytes()
@@ -567,7 +576,7 @@ def test_check_new_auto_extract_is_additive_only(tmp_path, capsys, quiet):
     g = json.loads(out)["games"][0]
     assert code == 0 and sorted(g["auto_extracted"]) == ["charlie", "content:catalog"] and g["failed"] == []
     assert g["new_maps"] == [] and sorted(g["replace_maps"]) == ["alpha", "bravo"]
-    assert alpha.read_bytes() == before and old.read_bytes() == b"old"
+    assert alpha.read_bytes() == before and old.read_bytes() == glb(b"old")
     assert (tmp_path / "levels" / "fake" / "charlie" / "charlie.glb").is_file()
     assert g["items"]["new_count"] == 0 and g["auto_extracted_items"]["new_count"] == 3
     assert app_tray.new_content_text(json.loads(out)) == "New maps for Fake Game: 1\nNew items for Fake Game: 3"

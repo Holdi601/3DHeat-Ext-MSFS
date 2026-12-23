@@ -28,6 +28,11 @@ game file they were made from count as `current` with `"untracked": true`
 A source whose size and time match the record is taken as unchanged, unless
 its time is within RACY_NS of the record (a file rewritten in the same tick
 keeps its time): then its hash decides.
+
+An extract is recorded only when its outputs can be installed (`broken_outputs`):
+a .glb must be a whole glTF 2.0 binary, any other file must not be empty. An
+output already in the levels folder that is empty or broken makes its entry
+`changed` (`"broken"` in the status says which file), so it is extracted again.
 """
 
 from __future__ import annotations
@@ -36,6 +41,7 @@ import datetime as _dt
 import hashlib
 import json
 import os
+import struct
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -48,6 +54,9 @@ CONTENT = "content:"
 ITEM_IDS = 50
 #: A source modified this close to (or after) its record is hashed even when size and time match.
 RACY_NS = 2_000_000_000
+#: A glTF binary starts "glTF", version 2, its total length; then its JSON chunk (length, type "JSON").
+GLB_MAGIC = b"glTF"
+GLB_JSON = 0x4E4F534A
 
 
 def entry_key(m: MapSource) -> str:
@@ -78,6 +87,51 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+class BrokenOutput(ValueError):
+    """An extract wrote an output that cannot be installed: the map failed, nothing recorded."""
+
+
+def broken_output(path: Path, *, parse: bool = True) -> str | None:
+    """Why an output cannot be installed, or None (a folder or a missing file: None).
+
+    A .glb needs at least 20 bytes, the glTF magic, version 2, a header length equal to the file
+    size and a JSON chunk inside the file that parses (`parse=False`: the chunk is not read, for
+    status checks of many files). Any other file only must not be empty."""
+    p = Path(path)
+    try:
+        if not p.is_file():
+            return None
+        size = p.stat().st_size
+        if p.suffix.lower() != ".glb":
+            return None if size > 0 else "empty file"
+        if size < 20:
+            return "empty or broken glTF"
+        with open(p, "rb") as f:
+            head = f.read(20)
+            magic, version, length, clen, ctype = struct.unpack("<4sIIII", head)
+            if magic != GLB_MAGIC or version != 2 or length != size or ctype != GLB_JSON or clen > size - 20:
+                return "empty or broken glTF"
+            if parse:
+                json.loads(f.read(clen).decode("utf-8"))
+    except (OSError, ValueError, struct.error):  # unreadable, not UTF-8, not JSON
+        return "empty or broken glTF"
+    return None
+
+
+def broken_outputs(outputs, levels: Path | None = None, *, parse: bool = True) -> list[str]:
+    """`"<file>: <why>, not installed"` for every output `broken_output` refuses (file relative to `levels`)."""
+    bad = []
+    for o in outputs:
+        why = broken_output(Path(o), parse=parse)
+        if why:
+            try:
+                name = Path(o).resolve().relative_to(Path(levels).resolve()).as_posix()
+            except (TypeError, ValueError):
+                name = Path(o).name
+            bad.append(f"{name}: {why}, not installed")
+    return bad
+
+
 def _rel(path: Path, game: Path) -> str:
     try:
         return path.relative_to(game).as_posix()
@@ -96,11 +150,15 @@ class MapState:
     kind: str = "map"
     #: Outputs exist without a manifest entry and look current by their times (not recorded).
     untracked: bool = False
+    #: Installed outputs that are empty or broken (`broken_outputs`): the entry reads `changed`.
+    broken: list[str] | None = None
 
     def as_json(self) -> dict:
         d = {"id": self.id, "title": self.title, "state": self.state, "extracted_version": self.extracted_version}
         if self.untracked:
             d["untracked"] = True
+        if self.broken:
+            d["broken"] = self.broken
         if self.kind != "map":
             d = {"id": self.id, "kind": self.kind, **{k: v for k, v in d.items() if k != "id"}}
         return d
@@ -162,6 +220,11 @@ class Manifest:
             outs = existing_outputs(g, out, m)
             if not outs:
                 return st("new")
+            bad = broken_outputs(outs, levels if levels is not None else Path(out).parent, parse=False)
+            if bad:
+                s = st("changed")
+                s.broken = bad
+                return s
             answer = None
             if g.adopt is not None:
                 try:
@@ -185,6 +248,12 @@ class Manifest:
                 return s
             return st("outdated")
         version = e.get("extractor_version")
+        base = Path(levels) if levels is not None else Path(out).parent
+        bad = broken_outputs([base / o for o in e.get("outputs") or [] if isinstance(o, str)], base, parse=False)
+        if bad:
+            s = st("changed", version)
+            s.broken = bad
+            return s
         recorded = e.get("sources") or {}
         now = {_rel(s, game): s for s in m.sources}
         if set(recorded) != set(now):

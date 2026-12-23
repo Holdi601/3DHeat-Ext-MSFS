@@ -30,7 +30,7 @@ import sys
 from pathlib import Path
 
 from . import guard, paths, update
-from .manifest import CONTENT, STATES, Manifest, game_status, item_diff
+from .manifest import CONTENT, STATES, BrokenOutput, Manifest, broken_outputs, game_status, item_diff
 from .spec import Spec, game_folders, standard_checks
 
 APP_FLAGS = ("--version", "-V", "--help", "-h", "--check", "--gui-selftest", "--update")
@@ -137,15 +137,19 @@ def run_jobs(spec: Spec, levels: Path, jobs: list[tuple], emit, say) -> tuple[li
         say(f"[{i}/{len(jobs)}] {g.label}: {m.title} ({m.state})")
         try:
             outputs = (g.extract_content if is_content else g.extract)(game, m.source, out, say)
+            bad = broken_outputs(outputs, levels)
+            if bad:  # an empty or broken file is not recorded: the map stays to be extracted again
+                raise BrokenOutput("; ".join(bad))
             man = Manifest(out, spec.id)
             man.record(game, m.source, outputs, spec.version, build, levels)
             man.save()
             done.append(jid)
             emit({"event": "map", "index": i, "id": jid, "state": "ok", "detail": f"{len(outputs)} files"})
         except Exception as e:
-            failed.append({"id": jid, "detail": f"{type(e).__name__}: {e}"})
-            say(f"failed {jid}: {type(e).__name__}: {e}")
-            emit({"event": "map", "index": i, "id": jid, "state": "failed", "detail": f"{type(e).__name__}: {e}"})
+            detail = str(e) if isinstance(e, BrokenOutput) else f"{type(e).__name__}: {e}"
+            failed.append({"id": jid, "detail": detail})
+            say(f"failed {jid}: {detail}")
+            emit({"event": "map", "index": i, "id": jid, "state": "failed", "detail": detail})
     return done, failed
 
 
