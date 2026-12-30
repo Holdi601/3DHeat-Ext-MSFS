@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Every conversion checks itself: are the units there, inside the map, moving at a plausible speed,
+  for the whole length, with their kills? The answer, `good` or `incomplete` with the reason, is in the
+  table's footer (`heat3d_check`), in the match document (`selfCheck.check`) and on one `HEAT3D_CHECK` line per file
+  (https://github.com/Holdi601/3DHeat/blob/main/docs/converters.md#the-verdict).
 - An extract that writes an empty or broken .glb (or any other empty file) is no longer recorded as
   installed: the map fails with "<file>: empty or broken glTF, not installed", and the status shows such a
   file already in the levels folder as `changed`, so the program offers to extract it again.

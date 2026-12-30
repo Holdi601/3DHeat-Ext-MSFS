@@ -340,6 +340,8 @@ def test_convert_writes_the_flight(flight):
     t = pq.read_table(work / f"{stem}.parquet")
     meta = t.schema.metadata
     hint = json.loads(meta[b"heat3d"])
+    verdict = json.loads(meta[b"heat3d_check"])  # is the recording whole?
+    assert verdict["game"] == "msfs" and {c["id"]: c["ok"] for c in verdict["checks"]}["people"] is True
     assert hint["geo"] == {"lat0": 49.0, "lon0": 9.0, "projection": "tangent-plane", "east": "X", "north": "Y",
                            "up": "Altitude"}
     rows = t.to_pylist()

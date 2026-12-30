@@ -241,8 +241,12 @@ def finish(folder: Path, stem: str, info: dict, name, out: Path, by_map: bool = 
     match's name too. `info`: game, source, converter {name, version}, match, map, mode, started, extensions.
     Returns the container's path.
     """
-    from . import container
+    from . import container, heat3d_check
     from .match_name import rename_files
 
-    packed = container.pack(Path(folder) / f"{stem}.parquet", info, delete_loose=True)
-    return rename_files([packed], out, name, by_map=by_map)[0]
+    table = Path(folder) / f"{stem}.parquet"
+    heat3d_check.stamp_file(table, str(info.get("game") or ""))  # is the recording complete? the verdict goes in the file
+    packed = container.pack(table, info, delete_loose=True)
+    done = rename_files([packed], out, name, by_map=by_map)[0]
+    heat3d_check.report(done)
+    return done
