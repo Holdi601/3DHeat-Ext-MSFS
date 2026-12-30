@@ -486,6 +486,12 @@ def _look(cols: _Cols, rules: Rules, facts: Facts, add: Any) -> None:
     dist = np.sqrt(np.diff(ox) ** 2 + np.diff(oy) ** 2 + np.diff(oz) ** 2)
     path = np.bincount(oc[1:][same], weights=dist[same], minlength=len(names)) if same.any() else np.zeros(len(names))
     present = [i for i in here if names[i]] or list(here)
+    if noun == "players" and len(oc):
+        # Somebody seen for a moment only (an enemy in a player's own replay) had no time to move.
+        first, last = np.full(len(names), np.inf), np.full(len(names), -np.inf)
+        np.minimum.at(first, oc, ot)
+        np.maximum.at(last, oc, ot)
+        present = [i for i in present if last[i] - first[i] >= 30] or present
     still = [names[i] for i in present if path[i] < rules.step]
     n = len(present)
     moving = n - len(still)
