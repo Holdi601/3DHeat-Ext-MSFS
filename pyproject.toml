@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "heat3d-ext-msfs"
-version = "0.1.0"
+version = "0.2.0"
 description = "Microsoft Flight Simulator 2024 flight recorder for 3DHeat: SimConnect, read-only, every SimVar of every object"
 readme = "README.md"
 license = { file = "LICENSE" }
