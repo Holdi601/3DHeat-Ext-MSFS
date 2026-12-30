@@ -646,6 +646,15 @@ def with_outcome(table: Any, winner: str | None, reason: str = "other", draw: bo
 
 # --- into the file, and out of it -------------------------------------------------------------------------------------
 
+def recorder_of(doc: dict[str, Any]) -> str:
+    """The player whose own recording this is, by the name in the rows; empty for a server's or a spectator's."""
+    for p in doc.get("players") or []:
+        if isinstance(p, dict) and p.get("name") and (
+                p.get("own") or (doc.get("authorUserId") and str(p.get("userId")) == str(doc["authorUserId"]))):
+            return str(p["name"])
+    return ""
+
+
 def session_rules(up: str = "y") -> Rules:
     """The rules for a session recorded while a game ran, whose vertical axis is `up` (x, y and z are the others)."""
     ground = tuple(c for c in "xyz" if c != up)
@@ -660,6 +669,9 @@ def stamp(table: Any, doc: dict[str, Any] | None, game: str, facts: Facts | None
     verdict = check(table, doc, game, facts, rules)
     if doc is not None:
         doc.setdefault("selfCheck", {})["check"] = verdict
+        name = recorder_of(doc)
+        if name:
+            doc.setdefault("recorder", name)
     meta = dict(table.schema.metadata or {})
     meta[KEY.encode()] = json.dumps(verdict, ensure_ascii=False).encode("utf-8")
     return table.replace_schema_metadata(meta)

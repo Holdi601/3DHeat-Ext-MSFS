@@ -109,6 +109,17 @@ def test_opponents_nobody_saw_are_not_missing():
     assert "people" in failed(hc.check(t, d, "wot"))
 
 
+def test_the_player_who_recorded_it_is_named():
+    d = doc()
+    hc.stamp(match(), d, "dota")
+    assert "recorder" not in d  # a server's recording
+    d["players"][1]["own"] = True
+    hc.stamp(match(), d, "dota")
+    assert d["recorder"] == "b"
+    wt = {"author": "=CLAN= c", "authorUserId": "7", "players": [{"name": "b", "userId": "6"}, {"name": "c", "userId": 7}]}
+    assert hc.recorder_of(wt) == "c"
+
+
 def test_a_failing_check_does_not_say_good():
     v = hc.check(None, doc(), "dota")
     assert v["verdict"] == "incomplete" and "check itself failed" in v["reasons"][0]
