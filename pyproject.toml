@@ -9,7 +9,7 @@ description = "Microsoft Flight Simulator 2024 flight recorder for 3DHeat: SimCo
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
-dependencies = ["pyarrow>=14"]
+dependencies = ["numpy>=1.24", "pyarrow>=14"]
 
 [project.optional-dependencies]
 test = ["pytest>=8.0"]
