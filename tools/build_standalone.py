@@ -20,6 +20,7 @@ import hashlib
 import importlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -83,6 +84,8 @@ def plugin_files(folder: Path, spec) -> None:
 def check_plugin(m: dict, spec) -> None:
     """The manifest names this tool, as its main program, with this repository."""
     assert m.get("format") == "3dheat-plugin" and m.get("version") == 1, "plugin.json: not a version 1 plugin manifest"
+    app = m.get("app")  # the oldest 3DHeat it works with
+    assert app is None or re.fullmatch(r"\d+(\.\d+){1,2}", app), f"plugin.json: app is a 3DHeat version, not {app!r}"
     main = next((p for p in m.get("programs", []) if not p.get("legacy")), None)
     assert main is not None and main["id"] == spec.id, f"plugin.json: the main program is {main and main['id']}, not {spec.id}"
     assert main["repo"] == spec.repo, f"plugin.json: the repository is {main['repo']}, not {spec.repo}"

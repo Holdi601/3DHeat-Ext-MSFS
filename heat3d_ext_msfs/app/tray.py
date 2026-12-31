@@ -23,6 +23,7 @@ import threading
 import time
 from dataclasses import dataclass
 
+from .lang import tr
 from .theme import ASSETS
 
 
@@ -39,10 +40,10 @@ class TrayState:
         if self.state == "recording":
             mins = int(((now if now is not None else time.time()) - self.since) // 60)
             took = f"{mins // 60} h {mins % 60:02d} min" if mins >= 60 else f"{mins} min"
-            return f"Recording: {self.what} ({took})" if self.what else f"Recording ({took})"
+            return tr("Recording: {what} ({time})", what=self.what, time=took) if self.what else tr("Recording ({time})", time=took)
         if self.state == "paused":
-            return f"Paused: {self.what}" if self.what else "Paused"
-        return "Not recording"
+            return tr("Paused: {what}", what=self.what) if self.what else tr("Paused")
+        return tr("Not recording")
 
     def tooltip(self, now: float | None = None) -> str:
         # The shell keeps 127 characters of a tooltip.
@@ -50,12 +51,12 @@ class TrayState:
 
     def menu(self) -> list[tuple[str, str | None]]:
         """(text, action) from top to bottom; action None is a line that only says something, "-" a separator."""
-        items: list[tuple[str, str | None]] = [(self.status(), None), ("-", None), ("Open", "open")]
+        items: list[tuple[str, str | None]] = [(self.status(), None), ("-", None), (tr("Open"), "open")]
         if self.state == "recording":
-            items.append(("Pause", "pause"))
+            items.append((tr("Pause"), "pause"))
         elif self.state == "paused":
-            items.append(("Resume", "resume"))
-        items.append(("Quit", "quit"))
+            items.append((tr("Resume"), "resume"))
+        items.append((tr("Quit"), "quit"))
         return items
 
 
@@ -65,14 +66,14 @@ def new_content_text(doc: dict) -> str:
     for g in doc.get("games", []) if isinstance(doc, dict) else []:
         if not isinstance(g, dict) or g.get("skipped"):
             continue
-        label = g.get("label") or g.get("game") or "the game"
+        label = g.get("label") or g.get("game") or tr("the game")
         maps = len(g.get("new_maps") or []) + sum(1 for i in g.get("auto_extracted") or []
                                                   if not str(i).startswith("content:"))
         if maps:
-            lines.append(f"New maps for {label}: {maps}")
+            lines.append(tr("New maps for {game}: {n}", game=label, n=maps))
         items = (g.get("items") or {}).get("new_count") or (g.get("auto_extracted_items") or {}).get("new_count") or 0
         if items:
-            lines.append(f"New items for {label}: {items}")
+            lines.append(tr("New items for {game}: {n}", game=label, n=items))
     return "\n".join(lines)
 
 

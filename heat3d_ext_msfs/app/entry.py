@@ -29,7 +29,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import guard, paths, update
+from . import guard, hidden, paths, update
 from .manifest import CONTENT, STATES, BrokenOutput, Manifest, broken_outputs, game_status, item_diff
 from .spec import Spec, game_folders, standard_checks
 
@@ -94,7 +94,7 @@ def status_doc(spec: Spec, game_key: str | None = None) -> dict:
     for g in spec.games:
         if game_key and g.key != game_key:
             continue
-        s = game_status(g, found.get(g.key), levels, spec.id)
+        s = game_status(g, found.get(g.key), levels, spec.id, spec.version)
         s.pop("_states", None)
         s.pop("_content_states", None)
         games.append(s)
@@ -105,6 +105,9 @@ def _jobs(spec: Spec, levels: Path, found: dict, *, game_key: str | None, ids: l
           content: bool, say) -> list[tuple]:
     """(game spec, install, state, build, is content) for every map and content entry chosen."""
     jobs = []
+    wanted = {i.lower(): i for i in ids}  # map ids in any case: `MP_Alps` is `mp_alps`
+    named: set[str] = set()
+    searched = False
     for g in spec.games:
         has_maps = g.maps is not None and g.extract is not None
         has_content = g.contents is not None and g.extract_content is not None
@@ -115,15 +118,26 @@ def _jobs(spec: Spec, levels: Path, found: dict, *, game_key: str | None, ids: l
             if game_key or ids:
                 say(f"{g.label} not found")
             continue
-        st = game_status(g, game, levels, spec.id)
+        searched = True
+        st = game_status(g, game, levels, spec.id, spec.version)
         if has_maps:
             for m in st["_states"]:
-                if m.source is not None and (m.id in ids or m.state in states):
+                key = m.id.lower()
+                if key in wanted:
+                    named.add(key)
+                if m.source is not None and (key in wanted or m.state in states):
                     jobs.append((g, game, m, st["build"], False))
         if has_content:
             for c in st["_content_states"]:
-                if c.source is not None and (CONTENT + c.id in ids or (content and c.state in states)):
+                key = (CONTENT + c.id).lower()
+                if key in wanted:
+                    named.add(key)
+                if c.source is not None and (key in wanted or (content and c.state in states)):
                     jobs.append((g, game, c, st["build"], True))
+    if searched:
+        for key, given in wanted.items():
+            if key not in named:
+                say(f"no map or content named {given!r} (`status` lists them)")
     return jobs
 
 
@@ -211,7 +225,7 @@ def _check_game(spec: Spec, g, game: Path | None, levels: Path, auto_extract: bo
         e["replace_content"] = [CONTENT + c.id for c in st["_content_states"] if c.state in ("changed", "outdated")]
 
     try:
-        st = game_status(g, game, levels, spec.id)
+        st = game_status(g, game, levels, spec.id, spec.version)
     except Exception as x:
         e["failed"].append({"id": "status", "detail": f"{type(x).__name__}: {x}"})
         return e
@@ -232,7 +246,7 @@ def _check_game(spec: Spec, g, game: Path | None, levels: Path, auto_extract: bo
     done, failed = run_jobs(spec, levels, jobs, lambda d: None, say)
     e["failed"] += failed
     try:
-        fill(game_status(g, game, levels, spec.id))
+        fill(game_status(g, game, levels, spec.id, spec.version))
     except Exception as x:
         e["failed"].append({"id": "status", "detail": f"{type(x).__name__}: {x}"})
     e["auto_extracted"] = done
@@ -391,10 +405,16 @@ def _console_streams(cli: bool) -> None:
 def main(spec: Spec, argv: list[str] | None = None, apply_source=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     _console_streams(cli=bool(argv))
+    if os.environ.get(hidden.ENV):  # started by a test: no window of it on the user's screen
+        hidden.use()
     if "--auto-update" in argv:
         argv.remove("--auto-update")
         update.AUTO_THIS_RUN = True
     t = target(spec, apply_source)
+    if argv[:1] not in (["--version"], ["-V"]):
+        went = update.arrived(t, runs=bool(argv))
+        if went and argv:  # the window says it itself, once it is open
+            print(went, file=sys.stderr)
     if not argv:
         from . import gui
 
@@ -424,7 +444,7 @@ def main(spec: Spec, argv: list[str] | None = None, apply_source=None) -> int:
             print(f"{spec.name} {spec.version} is the newest published version.")
             return 0
         print(update.notice(t, r))
-        if not update.auto_enabled(spec.id):
+        if not update.auto_wanted(spec.id, r.version):
             try:
                 if input("Update now? [y/N] ").strip().lower() not in ("y", "yes", "j", "ja"):
                     return 0
@@ -433,7 +453,7 @@ def main(spec: Spec, argv: list[str] | None = None, apply_source=None) -> int:
         try:
             print(update.apply(t, r))
         except RuntimeError as e:
-            print(f"update not applied: {e}", file=sys.stderr)
+            print(f"Not updated: {e}", file=sys.stderr)
             return 1
         return 0
     if head == "status":
@@ -479,11 +499,15 @@ def main(spec: Spec, argv: list[str] | None = None, apply_source=None) -> int:
         except OSError as e:  # the status file could not be written
             print(f"check-new: {type(e).__name__}: {e}", file=sys.stderr)
             return 1
-        if a.json:
-            print(json.dumps(doc))
-        else:
-            for e in doc["games"]:
-                print(_check_line(e))
+        try:
+            if a.json:
+                print(json.dumps(doc), flush=True)
+            else:
+                for e in doc["games"]:
+                    print(_check_line(e), flush=True)
+        except OSError:  # whoever asked is gone; the status file has the answer (no error window about it)
+            sys.stdout = open(os.devnull, "w")
+            return 1
         return 0
     if head == "extract":
         ap = argparse.ArgumentParser(prog=f"{spec.id} extract")

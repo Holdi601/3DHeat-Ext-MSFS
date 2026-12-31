@@ -250,12 +250,13 @@ class Theme:
 
         # buttons: rounded fills per kind, on the page, on a card, on an error / warning card
         br = px(8)
-        bsize = 2 * br + 32
+        bsize = 2 * br + 14  # an image is never drawn smaller than it is: this is the least height of a button
         kinds = {
             "Primary": (c["accent"], c["accent_hover"], c["accent_press"], c["accent_ink"], None),
             "Secondary": (c["surface3"], c["hover"], c["line"], c["text"], c["line_strong"]),
             "Danger": (c["bad"], c["danger_hover"], mix(c["bad"], "#000000", 0.2), "#ffffff", None),
             "Ghost": (None, c["hover"], c["surface3"], c["dim"], None),
+            "Quiet": (None, c["hover"], c["surface3"], c["dim"], c["line_strong"]),
         }
         for surface, sbg in surfaces(c):
             for kind, (fill, hov, prs, ink, line) in kinds.items():
@@ -304,9 +305,15 @@ class Theme:
 
         for surface, sbg in surfaces(c):
             st.configure(f"{surface}TCheckbutton", background=sbg, foreground=c["dim"], indicatorbackground=c["panel2"],
-                         indicatorforeground=c["accent"], indicatormargin=(0, 0, px(6), 0), bordercolor=c["line_strong"],
+                         indicatorforeground=c["accent"], indicatormargin=(0, 0, px(6), 0), indicatorsize=px(12), bordercolor=c["line_strong"],
                          font=self.font(9.5), upperbordercolor=c["line_strong"], lowerbordercolor=c["line_strong"])
             st.map(f"{surface}TCheckbutton", background=[("active", sbg)], foreground=[("active", c["text"])],
+                   indicatorbackground=[("selected", c["panel2"]), ("active", c["hover"])])
+            st.configure(f"{surface}TRadiobutton", background=sbg, foreground=c["dim"], indicatorbackground=c["panel2"],
+                         indicatorforeground=c["accent"], indicatormargin=(0, 0, px(6), 0), indicatorsize=px(12), bordercolor=c["line_strong"],
+                         font=self.font(9.5), upperbordercolor=c["line_strong"], lowerbordercolor=c["line_strong"])
+            st.map(f"{surface}TRadiobutton", background=[("active", sbg)],
+                   foreground=[("disabled", c["faint"]), ("active", c["text"])],
                    indicatorbackground=[("selected", c["panel2"]), ("active", c["hover"])])
 
         # the map list
@@ -382,7 +389,7 @@ class HeatBar:
         h = self.h
         r = h / 2
         cv.delete("all")
-        cv.create_rectangle(0, 0, w, h, fill=c["surface3"], outline="")
+        cv.create_rectangle(0, 0, w, h, fill=c["surface3"] if self.t.dark else c["line"], outline="")
         if self.anim is not None:
             a, b = (self.phase - 0.35) * w, self.phase * w
         else:

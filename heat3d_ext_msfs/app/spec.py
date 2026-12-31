@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import paths
+from .lang import num, tr
 
 
 @dataclass
@@ -25,6 +26,8 @@ class Check:
     label: str
     ok: bool
     detail: str = ""
+    #: What the narrow column on the left says; the label when empty.
+    short: str = ""
 
 
 @dataclass
@@ -109,6 +112,9 @@ class GameSpec:
     adopt: Callable[[Path, MapSource, Path], tuple[str, str] | None] | None = None
     #: Maps extracted by an extractor older than this are `outdated` (bump when the output changes).
     output_version: str = "0"
+    #: Per content id ("models", "catalog"): a later output version for that content alone (its format changed
+    #: while the maps' did not); the higher of the two applies.
+    content_output_versions: dict[str, str] = field(default_factory=dict)
     #: Platforms the game exists on (and this tool runs on).
     platforms: tuple[str, ...] = ("windows-x64",)
     #: Non-map content of the install (catalogue, models, gadgets ...): MapSources with kind != "map".
@@ -121,6 +127,18 @@ class GameSpec:
     extracted_items: Callable[[Path], dict[str, list[str]]] | None = None
     #: Where the game's running exe lives, for the "game is running" guard (default: anywhere under the install).
     running: Callable[[Path], bool] | None = None
+
+
+@dataclass
+class Page:
+    """A page of the tool's own beside the steps, opened from the rail (e.g. what becomes of new replays)."""
+
+    id: str
+    label: str
+    #: Draws the page into the window's body: `draw(app)`, with the app's helpers (heading, card, button, ...).
+    draw: Callable[[object], None]
+    #: The window starts with this page while this says so (a first question).
+    first: Callable[[], bool] | None = None
 
 
 @dataclass
@@ -145,8 +163,13 @@ class Spec:
     notice: str = ""
     #: Replay readers: `<id> convert` / `<id> info` (see Replays).
     replays: Replays | None = None
+    #: Pages of the tool's own, listed on the rail.
+    pages: list[Page] = field(default_factory=list)
     #: A tool that records in the background: a tray icon while it records (status, Open, Pause, Quit; app/tray.py).
     tray: bool = False
+    #: The texts of this spec and of the tool's own pages in other languages, by English text: {"de": {...}} (app/lang.py).
+    #: Without them the window stays English.
+    texts: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def has_maps(self) -> bool:
         return any(g.maps is not None and g.extract is not None for g in self.games)
@@ -195,8 +218,9 @@ def standard_checks(spec: Spec, found: dict[str, Path | None], levels: Path) -> 
     for g in spec.games:
         p = found.get(g.key)
         checks.append(Check(
-            f"game:{g.key}", f"{g.label} install", p is not None,
-            str(p) if p else f"Not found on this computer. If {g.label} is installed, choose its folder.",
+            f"game:{g.key}", tr("{game} install", game=g.label), p is not None,
+            str(p) if p else tr("Not found on this computer. If {game} is installed, choose its folder.", game=g.label),
+            tr("{game} found" if p else "{game} not found", game=g.label),
         ))
     if spec.checks:
         try:
@@ -205,9 +229,12 @@ def standard_checks(spec: Spec, found: dict[str, Path | None], levels: Path) -> 
             checks.append(Check("checks", "Requirements", False, f"{type(e).__name__}: {e}"))
     free = paths.free_bytes(levels)
     need = int(spec.min_free_gb * 1024**3)
+    room = "" if free is None else num(free / 1024**3, 1)
     checks.append(Check(
         "disk", "Free disk space", free is None or free >= need,
-        "unknown" if free is None else f"{free / 1024**3:.1f} GB free where the maps go"
-        + ("" if free >= need else f"; {spec.min_free_gb:g} GB or more advised. Free some space or choose another folder."),
+        "unknown" if free is None else tr("{gb} GB free where the maps go", gb=room) if free >= need else
+        tr("{gb} GB free where the maps go; {need} GB or more advised. Free some space or choose another folder.",
+           gb=room, need=f"{spec.min_free_gb:g}"),
+        "" if free is None else tr("{gb} GB free", gb=room) if free >= need else "Low disk space",
     ))
     return checks

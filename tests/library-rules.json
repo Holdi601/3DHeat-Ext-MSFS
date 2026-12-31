@@ -1,0 +1,41 @@
+{
+  "what": "How a game's rule follows from the default and its own words. The app (native/crates/library/src/settings.rs) and the tools (app/library.py) are both held to these cases. since: null means nothing is new yet.",
+  "cases": [
+    { "name": "a game follows the default until it says something itself", "steps": [
+      { "now": 100, "patch": {}, "rules": { "a": { "watch": true, "convert": false, "after": "keep", "own": false, "since": null } } },
+      { "now": 200, "patch": { "default": { "convert": true, "after": "move" } }, "rules": { "a": { "convert": true, "after": "move", "own": false, "since": 200 } } },
+      { "now": 300, "patch": { "games": { "a": { "convert": false } } }, "rules": { "a": { "convert": false, "after": "move", "own": true }, "b": { "convert": true, "own": false, "since": 200 } } }
+    ] },
+    { "name": "a folder more to look in is no rule of its own", "steps": [
+      { "now": 100, "patch": { "games": { "a": { "folders": ["X:/replays"] } } }, "rules": { "a": { "watch": true, "convert": false, "own": false } } }
+    ] },
+    { "name": "the default changes and a game with its own words stays", "steps": [
+      { "now": 100, "patch": { "games": { "a": { "convert": true, "after": "keep" } } }, "rules": { "a": { "convert": true, "since": 100, "own": true }, "b": { "convert": false } } },
+      { "now": 200, "patch": { "default": { "convert": true, "after": "move" } }, "rules": { "a": { "convert": true, "after": "keep", "since": 100 }, "b": { "convert": true, "after": "move", "since": 200 } } },
+      { "now": 300, "patch": { "default": { "watch": false } }, "rules": { "a": { "watch": false, "convert": true }, "b": { "watch": false } } }
+    ] },
+    { "name": "back to default does not take up what was played while the game was off", "steps": [
+      { "now": 100, "patch": { "default": { "convert": true } }, "rules": { "a": { "since": 100 } } },
+      { "now": 200, "patch": { "games": { "a": { "watch": false } } }, "rules": { "a": { "watch": false, "own": true } } },
+      { "now": 300, "patch": { "games": { "a": null } }, "rules": { "a": { "watch": true, "convert": true, "own": false, "since": 300 }, "b": { "since": 100 } } }
+    ] },
+    { "name": "safety copies are off until asked for, and a game may say otherwise", "steps": [
+      { "now": 100, "patch": { "default": { "convert": true } }, "rules": { "a": { "copy": false, "own": false } } },
+      { "now": 200, "patch": { "default": { "copy": true }, "games": { "b": { "copy": false } } }, "rules": { "a": { "copy": true, "own": false, "since": 100 }, "b": { "copy": false, "own": true } } },
+      { "now": 300, "patch": { "games": { "a": { "after": "delete" }, "b": null } }, "rules": { "a": { "copy": false }, "b": { "copy": true, "own": false } } }
+    ] },
+    { "name": "deleting is never a default", "steps": [
+      { "now": 100, "patch": { "default": { "convert": true, "after": "delete" } }, "rules": { "a": { "after": "keep", "deleteSince": null } } }
+    ] },
+    { "name": "deleting counts from when it came on for the game", "steps": [
+      { "now": 100, "patch": { "default": { "convert": true } }, "rules": { "a": { "after": "keep" } } },
+      { "now": 200, "patch": { "games": { "a": { "after": "delete" } } }, "rules": { "a": { "after": "delete", "deleteSince": 200, "since": 100 }, "b": { "after": "keep", "deleteSince": null } } },
+      { "now": 300, "patch": { "games": { "a": { "folders": ["x"] } } }, "rules": { "a": { "after": "delete", "deleteSince": 200 } } },
+      { "now": 400, "patch": { "games": { "a": { "after": "keep" } } }, "rules": { "a": { "after": "keep", "deleteSince": null } } },
+      { "now": 500, "patch": { "games": { "a": { "after": "delete" } } }, "rules": { "a": { "after": "delete", "deleteSince": 500 } } }
+    ] },
+    { "name": "a stamp cannot be put in by hand", "steps": [
+      { "now": 500, "patch": { "games": { "a": { "convert": true, "after": "delete", "since": 1, "deleteSince": 1 } } }, "rules": { "a": { "since": 500, "deleteSince": 500 } } }
+    ] }
+  ]
+}

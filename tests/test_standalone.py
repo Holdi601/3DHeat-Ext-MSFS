@@ -9,6 +9,8 @@ import json
 import os
 import re
 import struct
+import subprocess
+import sys
 import tarfile
 import time
 import zipfile
@@ -24,6 +26,8 @@ app_update = importlib.import_module(f"{PKG}.app.update")
 app_paths = importlib.import_module(f"{PKG}.app.paths")
 app_spec = importlib.import_module(f"{PKG}.app.spec")
 app_manifest = importlib.import_module(f"{PKG}.app.manifest")
+app_hidden = importlib.import_module(f"{PKG}.app.hidden")
+app_hidden.guard()  # no window of a test on the user's screen
 
 
 @pytest.fixture(autouse=True)
@@ -31,6 +35,7 @@ def _isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "appdata"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "appdata"))
     monkeypatch.setenv("HEAT3D_LEVELS", str(tmp_path / "levels"))
+    monkeypatch.delenv("HEAT3D_DATA_DIR", raising=False)
     monkeypatch.setenv("HEAT3D_NO_UPDATE", "1")
     monkeypatch.delenv("HEAT3D_AUTO_UPDATE", raising=False)
     app_update.AUTO_THIS_RUN = False
@@ -99,6 +104,20 @@ def test_real_spec_cli(capsys):
     assert app_entry.main(spec, ["--gui-selftest"]) == 0
 
 
+def test_windows_of_tests_stay_off_the_users_screen(monkeypatch):
+    """A test's window once stood on the desktop and said a newer version was ready."""
+    tkinter = pytest.importorskip("tkinter")
+    assert not app_hidden.visible() and os.environ[app_hidden.ENV] == "1"
+    code = (f"import sys; sys.path.insert(0, {str(ROOT)!r}); import importlib; e = importlib.import_module({PKG + '.app.entry'!r})\n"
+            f"h = importlib.import_module({PKG + '.app.hidden'!r}); s = importlib.import_module({CFG['spec']!r}).SPEC\n"
+            "before = h.visible(); e.main(s, ['--version']); print(before, h.visible())")
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert r.stdout.split()[-2:] == [str(sys.platform == "win32"), "False"], r.stderr  # a program a test starts, too
+    monkeypatch.setattr(app_hidden, "visible", lambda: True)
+    with pytest.raises(AssertionError, match="user's desktop"):
+        tkinter.Tk()
+
+
 def test_install_that_gains_a_map(tmp_path, capsys):
     game = tmp_path / "game"
     (game / "maps").mkdir(parents=True)
@@ -146,6 +165,64 @@ def test_install_that_gains_a_map(tmp_path, capsys):
     _, out = run(spec, "status", "--json", capsys=capsys)
     c = json.loads(out)["games"][0]["counts"]
     assert c["outdated"] == 2 and c["missing"] == 1
+
+
+def test_extract_takes_map_ids_in_any_case(tmp_path, capsys):
+    # A map id as the levels folder spells it (`MP_Alps.glb`) or lower case is the same map; an id that names
+    # nothing is said, not a silent "nothing to extract".
+    game = make_game(tmp_path, maps=("MP_Alps", "bravo"))
+    spec = fake_spec(game)
+    code, out = run(spec, "extract", "mp_alps", capsys=capsys)
+    assert code == 0 and "1 extracted" in out
+    assert (tmp_path / "levels" / "fake" / "MP_Alps" / "MP_Alps.glb").is_file()
+    code, out = run(spec, "extract", "BRAVO", "MP_ALPS", capsys=capsys)
+    assert code == 0 and "2 extracted" in out and "no map" not in out
+    code, out = run(spec, "extract", "Charlie", capsys=capsys)
+    assert code == 0 and "no map or content named 'Charlie'" in out and "nothing to extract" in out
+
+
+def test_map_recorded_in_another_case_and_content_output_versions(tmp_path):
+    # A map recorded as `MP_Alps` is the game's `mp_alps` (current, not missing; one record after a new extract);
+    # a content entry with its own later output version is outdated while the maps stay current.
+    S, M = app_spec, app_manifest
+    game = tmp_path / "game"
+    (game / "mp").mkdir(parents=True)
+    src = game / "mp" / "alps.toc"
+    src.write_bytes(b"synthetic level")
+    tab = game / "units.toc"
+    tab.write_bytes(b"synthetic table")
+    levels = tmp_path / "levels"
+    out = levels / "fake"
+    out.mkdir(parents=True)
+    (out / "mp_alps.glb").write_bytes(glb(b"x"))
+    (out / "catalog.json").write_bytes(b"x")
+    g = S.GameSpec("fake", "Fake Game", lambda given: game, subdir="fake",
+                   maps=lambda root: [S.MapSource("mp_alps", "Alps", [src])],
+                   extract=lambda *a: [], existing_outputs=lambda o, m: [o / f"{m.id}.glb"], output_version="0.9.0",
+                   contents=lambda root: [S.MapSource("models", "Models", [tab], kind="models"),
+                                          S.MapSource("catalog", "Catalogue", [tab], kind="catalog")],
+                   extract_content=lambda *a: [], content_output_versions={"models": "0.10.0"})
+
+    def record(man, m, outs, version):
+        man.record(game, m, outs, version, "1", levels)
+        key = next(k for k in man.entries if k.lower().endswith(m.id.lower()))
+        man.entries[key]["extracted_at"] = "2001-01-01T00:00:00Z"
+
+    man = M.Manifest(out, "heat3d-fake")
+    record(man, S.MapSource("MP_Alps", "Alps", [src]), [out / "mp_alps.glb"], "0.9.0")
+    record(man, S.MapSource("models", "m", [tab], kind="models"), [out / "catalog.json"], "0.9.0")
+    record(man, S.MapSource("catalog", "c", [tab], kind="catalog"), [out / "catalog.json"], "0.9.0")
+    man.save()
+    st = M.game_status(g, game, levels, "heat3d-fake")
+    assert [(m.id, m.state) for m in st["_states"]] == [("mp_alps", "current")]
+    assert {c.id: c.state for c in st["_content_states"]} == {"models": "outdated", "catalog": "current"}
+
+    man = M.Manifest(out, "heat3d-fake")
+    record(man, S.MapSource("mp_alps", "Alps", [src]), [out / "mp_alps.glb"], "0.8.0")
+    man.save()
+    assert "MP_Alps" not in M.Manifest(out, "heat3d-fake").entries  # one record per map
+    st = M.game_status(g, game, levels, "heat3d-fake")
+    assert [(m.id, m.state) for m in st["_states"]] == [("mp_alps", "outdated")]
 
 
 def test_untracked_extract_counts_as_outdated(tmp_path, capsys):
@@ -295,6 +372,179 @@ def test_unpack_refuses_escapes(tmp_path):
         tf.addfile(info)
     with pytest.raises(RuntimeError):
         U.unpack(t.getvalue(), "a.tar.gz", tmp_path / "t", "tool")
+
+
+def test_an_update_into_a_folder_it_may_not_write_is_said(tmp_path, monkeypatch):
+    U = app_update
+    name = U.asset_name("tool", "9.0.0")
+    monkeypatch.setattr(U, "frozen", lambda: True)
+    monkeypatch.setattr(U, "managed", lambda: False)
+    monkeypatch.setattr(U, "install_dir", lambda: tmp_path / "tool")
+    monkeypatch.setattr(U, "_get", lambda url, **k: b"blob" if url == "blob" else f"{hashlib.sha256(b'blob').hexdigest()}  {name}".encode())
+
+    def refused(*a):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(U, "unpack", refused)
+    release = U.Release("9.0.0", "v9.0.0", "", "", assets={name: {"url": "blob"}, "SHA256SUMS": {"url": "sums"}})
+    with pytest.raises(RuntimeError, match="Permission denied"):
+        U.apply(U.Target("x/y", "tool", "Tool", "1.0.0"), release, log=lambda s: None)
+
+
+def _swap_in_a_process(tmp_path, here, new, staging):
+    """`_swap` in a process of its own that ends, started from the program's folder as a double click does. Returns the
+    note on how it went (`.failed` when the old program was put back)."""
+    code = (f"import sys, time; sys.path.insert(0, {str(ROOT)!r})\n"
+            f"from pathlib import Path; from {app_update.__name__} import _swap, Target, Release\n"
+            f"held = open({str(here / '_internal' / 'version')!r})\n"
+            f"_swap(Target('x/y', 'heat3d-x', 'X', '1.0.0'), Release('2.0.0', 'v2.0.0', '', ''), Path({str(here)!r}),\n"
+            f"      Path({str(new)!r}), Path({str(staging)!r}), None)\n"
+            "time.sleep(1)")
+    env = dict(os.environ, LOCALAPPDATA=str(tmp_path / "data"), XDG_DATA_HOME=str(tmp_path / "data"))
+    subprocess.run([sys.executable, "-c", code], cwd=here, check=True, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    until = time.time() + 60
+    while time.time() < until and staging.exists():
+        time.sleep(0.2)
+    assert not staging.exists()
+    return sorted(p.name for p in (tmp_path / "data").rglob("*.pending.json*"))
+
+
+@pytest.mark.parametrize("name", ["plain", "J\u00fcrgen 100% & Co"])
+def test_an_update_swaps_the_program_and_keeps_what_is_the_users(tmp_path, name):
+    """While the program still runs; with matches written beside it."""
+    here, staging = tmp_path / name / "heat3d-x", tmp_path / name / ".heat3d-x-new"
+    new = staging / "heat3d-x"
+    for d, v in ((here, "1"), (new, "2")):
+        (d / "_internal").mkdir(parents=True)
+        (d / "_internal" / "version").write_text(v)
+        (d / "plugin.json").write_text(v)
+    (new / "added.txt").write_text("2")
+    (here / "_internal" / "gone").write_text("only the old version had it")
+    (here / "Matches").mkdir()
+    (here / "Matches" / "z\u00fcrich.3dheat").write_text("mine")
+    (here / "J\u00f6rg.dem").write_text("mine too")
+    assert _swap_in_a_process(tmp_path, here, new, staging) == ["heat3d-x.pending.json"]
+    assert [p.name for p in (tmp_path / name).iterdir()] == ["heat3d-x"]
+    assert (here / "_internal" / "version").read_text() == "2" and not (here / "_internal" / "gone").exists()
+    assert (here / "plugin.json").read_text() == "2" and (here / "added.txt").read_text() == "2"
+    assert (here / "Matches" / "z\u00fcrich.3dheat").read_text() == "mine"
+    assert (here / "J\u00f6rg.dem").read_text() == "mine too"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="files in use")
+def test_an_update_that_cannot_finish_puts_the_old_program_back(tmp_path):
+    here, staging = tmp_path / "heat3d-x", tmp_path / ".heat3d-x-new"
+    new = staging / "heat3d-x"
+    for d, v in ((here, "1"), (new, "2")):
+        (d / "_internal").mkdir(parents=True)
+        (d / "_internal" / "version").write_text(v)
+        (d / "plugin.json").write_text(v)
+    (new / "added.txt").write_text("2")
+    with open(here / "plugin.json"):  # another program has it open the whole time
+        assert _swap_in_a_process(tmp_path, here, new, staging) == ["heat3d-x.pending.json.failed"]
+    assert (here / "_internal" / "version").read_text() == "1" and (here / "plugin.json").read_text() == "1"
+    assert sorted(p.name for p in here.iterdir()) == ["_internal", "plugin.json"]
+
+
+def _program(tmp_path, monkeypatch, here, *, plugin_old="{}", plugin_new="{}"):
+    """A packaged copy in `here` and its release 2.0.0, both made up."""
+    U = app_update
+    exe = "heat3d-x" + (".exe" if os.name == "nt" else "")
+    name = U.asset_name("heat3d-x", "2.0.0")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.delenv("HEAT3D_MANAGED", raising=False)
+    monkeypatch.delenv("HEAT3D_AUTO_UPDATE", raising=False)
+    monkeypatch.setattr(U, "RESULT", "")
+    monkeypatch.setattr(U, "AUTO_THIS_RUN", False)
+    here.mkdir(parents=True)
+    (here / exe).write_text("1")
+    (here / "plugin.json").write_text(plugin_old)
+    monkeypatch.setattr(U.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(U.sys, "executable", str(here / exe))
+    monkeypatch.setattr(U, "_get", lambda url, **k: b"blob" if url == "blob" else f"{hashlib.sha256(b'blob').hexdigest()}  {name}".encode())
+
+    def unpack(blob, n, into, top):
+        (into / top).mkdir(parents=True)
+        (into / top / exe).write_text("2")
+        (into / top / "plugin.json").write_text(plugin_new)
+        return into / top
+
+    monkeypatch.setattr(U, "unpack", unpack)
+    return (U.Target("x/y", "heat3d-x", "X", "1.0.0"),
+            U.Release("2.0.0", "v2.0.0", "", "", assets={name: {"url": "blob"}, "SHA256SUMS": {"url": "sums"}}), exe)
+
+
+def test_a_new_version_that_does_not_start_changes_nothing_and_is_not_tried_again_at_once(tmp_path, monkeypatch):
+    U = app_update
+    here = tmp_path / "heat3d-x"
+    t, release, exe = _program(tmp_path, monkeypatch, here)
+    U.set_auto("heat3d-x", True)
+    assert U.auto_wanted("heat3d-x", "2.0.0")
+    with pytest.raises(RuntimeError, match="does not start on this computer"):
+        U.apply(t, release, restart_args=[], log=lambda s: None)
+    assert (here / exe).read_text() == "1" and [p.name for p in tmp_path.iterdir() if p.name != "data"] == ["heat3d-x"]
+    assert not U.auto_wanted("heat3d-x", "2.0.0") and U.auto_wanted("heat3d-x", "2.0.1") and U.auto_enabled("heat3d-x")
+    assert U.arrived(t) == ""
+
+
+def test_the_new_version_must_say_that_it_is_the_new_version(tmp_path, monkeypatch):
+    import types
+
+    for said, good in ((b"heat3d-x 2.0.0\r\n", True), (b"heat3d-x 1.0.0\n", False), (b"", False)):
+        monkeypatch.setattr(app_update.subprocess, "run", lambda *a, **k: types.SimpleNamespace(stdout=said, returncode=0))
+        if good:
+            app_update._prove(tmp_path / "x", "heat3d-x", "2.0.0")
+        else:
+            with pytest.raises(RuntimeError, match="does not start"):
+                app_update._prove(tmp_path / "x", "heat3d-x", "2.0.0")
+
+
+def test_in_the_apps_folder_the_new_version_gets_its_own_folder(tmp_path, monkeypatch):
+    U = app_update
+    root = tmp_path / "extractors" / "heat3d-x"
+    here = root / "1.0.0" / "heat3d-x"
+    t, release, exe = _program(tmp_path, monkeypatch, here)
+    (root / "current").write_text("1.0.0")
+    monkeypatch.setattr(U, "_prove", lambda *a: None)
+    assert U.apply(t, release, log=lambda s: None) == "Updated to version 2.0.0."
+    assert (root / "current").read_text() == "2.0.0" and sorted(p.name for p in root.iterdir()) == ["1.0.0", "2.0.0", "current"]
+    assert (here / exe).read_text() == "1" and (root / "2.0.0" / "heat3d-x" / exe).read_text() == "2"
+    with pytest.raises(RuntimeError, match="has version 2.0.0 already"):
+        U.apply(t, release, log=lambda s: None)
+    # The new program tells how it went, once.
+    monkeypatch.setattr(U.sys, "executable", str(root / "2.0.0" / "heat3d-x" / exe))
+    new = U.Target("x/y", "heat3d-x", "X", "2.0.0")
+    assert U.arrived(new, runs=False) == "" and U._note("heat3d-x").exists()  # started, but its window is not open yet
+    assert U.arrived(new) == "Updated to version 2.0.0."
+    U.RESULT = ""
+    assert U.arrived(new) == ""
+
+
+def test_a_version_the_installed_app_cannot_run_is_left_to_the_app(tmp_path, monkeypatch):
+    U = app_update
+    root = tmp_path / "extractors" / "heat3d-x"
+    here = root / "1.0.0" / "heat3d-x"
+    t, release, exe = _program(tmp_path, monkeypatch, here, plugin_old='{"app": "0.9.0"}', plugin_new='{"app": "1.2.0"}')
+    (root / "current").write_text("1.0.0")
+    monkeypatch.setattr(U, "_prove", lambda *a: None)
+    with pytest.raises(RuntimeError, match="needs a newer 3DHeat"):
+        U.apply(t, release, log=lambda s: None)
+    assert sorted(p.name for p in root.iterdir()) == ["1.0.0", "current"]
+
+
+def test_the_old_program_says_that_the_update_failed_and_does_not_repeat_it(tmp_path, monkeypatch):
+    U = app_update
+    here = tmp_path / "heat3d-x"
+    t, release, exe = _program(tmp_path, monkeypatch, here)
+    U.set_auto("heat3d-x", True)
+    note = U._write_note(t, release, here, here)
+    assert U.arrived(t) == "" and note.exists()  # still being put in place
+    note.rename(U._failed_note(note))
+    assert U.arrived(t, runs=False).startswith("The update to 2.0.0 did not work. This is still version 1.0.0")
+    assert not U.auto_wanted("heat3d-x", "2.0.0")
+    U.RESULT = ""
+    assert U.arrived(t) == ""
 
 
 def test_update_asks_unless_auto(tmp_path, monkeypatch, capsys):
@@ -556,6 +806,61 @@ def test_check_new_status_file(tmp_path, capsys, quiet):
     assert games[1]["found"] is False
 
 
+def test_items_are_read_again_only_after_a_change(tmp_path, capsys, quiet):
+    game = make_game(tmp_path)
+    spec = content_spec(game)
+    g, reads = spec.games[0], []
+    real = g.catalog_items
+    g.catalog_items = lambda root: (reads.append(1), real(root))[1]
+
+    def look() -> dict:
+        _, out = run(spec, "check-new", "--json", capsys=capsys)
+        return json.loads(out)["games"][0]["items"]
+
+    first = look()
+    assert look() == first and first["new_count"] == 3 and len(reads) == 1  # nothing changed: not read again
+    (game / "catalog" / "items.txt").write_text("vehicle:t1\nvehicle:t2\nvehicle:t3\nweapon:w1")
+    assert look()["new_count"] == 4 and len(reads) == 2  # its files changed
+    (game / "build.txt").write_text("101")
+    look()
+    assert len(reads) == 3  # another build of the game
+    spec.version = "1.0.1"
+    look()
+    assert len(reads) == 4  # another version of the tool may read more
+    # Neither a build nor files to go by: read every time.
+    g.build, g.contents = None, None
+    look(), look()
+    assert len(reads) == 6
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows priorities")
+def test_low_priority_keeps_the_memory():
+    """Low priority without the background mode, which holds a process to 32 MB of memory (page faults without end)."""
+
+    code = f"""
+import ctypes, importlib, sys
+from ctypes import wintypes as w
+sys.path.insert(0, {str(ROOT)!r})
+importlib.import_module({PKG + ".app.guard"!r}).lower_priority()
+k = ctypes.windll.kernel32
+k.GetCurrentProcess.restype = w.HANDLE
+k.GetPriorityClass.argtypes = [w.HANDLE]
+class M(ctypes.Structure):
+    _fields_ = [("cb", w.DWORD), ("faults", w.DWORD), *[(n, ctypes.c_size_t) for n in
+                ("peak", "ws", "a", "b", "c", "d", "e", "f")]]
+k.K32GetProcessMemoryInfo.argtypes = [w.HANDLE, ctypes.POINTER(M), w.DWORD]
+big = bytearray(96 << 20)
+for i in range(0, len(big), 4096):
+    big[i] = 1
+m = M(cb=ctypes.sizeof(M))
+k.K32GetProcessMemoryInfo(k.GetCurrentProcess(), ctypes.byref(m), m.cb)
+print(k.GetPriorityClass(k.GetCurrentProcess()), m.ws >> 20)
+"""
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=True).stdout
+    klass, ws = map(int, out.split())
+    assert klass == 0x40 and ws >= 90, out
+
+
 def test_check_new_auto_extract_is_additive_only(tmp_path, capsys, quiet):
     game = make_game(tmp_path, maps=("alpha",))
     spec = content_spec(game)
@@ -645,17 +950,35 @@ def test_tray_tells_new_content_once(tmp_path):
     assert w.poll() is None  # the same finding is told once
 
 
+def load_build():
+    import importlib.util
+
+    spec_mod = importlib.util.spec_from_file_location("build_standalone", ROOT / "tools" / "build_standalone.py")
+    build = importlib.util.module_from_spec(spec_mod)
+    spec_mod.loader.exec_module(build)
+    return build
+
+
+def test_a_manifest_may_ask_for_a_3dheat_version():
+    from types import SimpleNamespace
+
+    build = load_build()
+    m = {"format": "3dheat-plugin", "version": 1, "programs": [{"id": "heat3d-x", "repo": "a/x"}]}
+    spec = SimpleNamespace(id="heat3d-x", repo="a/x")
+    for ok in ({}, {"app": "1.4"}, {"app": "1.4.0"}):
+        build.check_plugin(m | ok, spec)
+    for bad in ("new", "v1.4.0", ">=1.4", ""):
+        with pytest.raises(AssertionError):
+            build.check_plugin(m | {"app": bad}, spec)
+
+
 def test_plugin_manifest_names_this_tool():
     """`plugin.json` (3DHeat's docs/plugins.md): this tool as its main program, every capability a program of it.
     The archive carries it beside the program (tools/build_standalone.py)."""
     manifest = ROOT / "plugin.json"
     if not manifest.is_file():
         pytest.skip("no plugin.json in this repository")
-    import importlib.util
-
-    spec_mod = importlib.util.spec_from_file_location("build_standalone", ROOT / "tools" / "build_standalone.py")
-    build = importlib.util.module_from_spec(spec_mod)
-    spec_mod.loader.exec_module(build)
+    build = load_build()
     real = importlib.import_module(CFG["spec"]).SPEC
     m = json.loads(manifest.read_text(encoding="utf-8"))
     build.check_plugin(m, real)
@@ -665,6 +988,7 @@ def test_plugin_manifest_names_this_tool():
         exts = {e.lstrip(".") for e in real.replays.extensions}
         pats = {p.split("*.")[-1] for r in m.get("replays", []) for p in r["patterns"]}
         assert exts <= pats, f"plugin.json lists the replay files {sorted(pats)}, the tool reads {sorted(exts)}"
+
 
 
 def test_matches_go_where_the_library_lists_them(tmp_path, monkeypatch):
@@ -685,4 +1009,61 @@ def test_matches_go_where_the_library_lists_them(tmp_path, monkeypatch):
         for i in task.inputs:
             if i.key == "out" and i.kind == "folder":
                 got = Path(i.default(app_paths.levels_dir()) if callable(i.default) else i.default)
+                if got.is_relative_to(app_paths.levels_dir()):
+                    continue  # a level, a catalogue or a model pack, not matches
                 assert got.parent == root and (not games or got.name in games), (task.id, got)
+
+
+def test_a_big_sources_hash_is_kept_across_runs(tmp_path, monkeypatch):
+    """A game archive of 100 GB was hashed once for every map recorded from it (minutes each): its hash is kept by
+    path, size and time; a changed file (new time) is hashed again."""
+    M = app_manifest
+    big = tmp_path / "content.pkg"
+    big.write_bytes(b"x" * 64)
+    old = 1_700_000_000_000_000_000
+    os.utime(big, ns=(old, old))
+    monkeypatch.setattr(M, "HASH_CACHE_MIN", 16)
+    monkeypatch.setenv("HEAT3D_HASH_CACHE", str(tmp_path / "hashes.json"))
+    M._HASHES.clear()
+    calls = []
+    real = M._hash_file
+    monkeypatch.setattr(M, "_hash_file", lambda p: calls.append(p) or real(p))
+    want = hashlib.sha256(b"x" * 64).hexdigest()
+    assert M.sha256(big) == want and len(calls) == 1
+    M._HASHES.clear()  # a new run: from the file
+    assert M.sha256(big) == want and len(calls) == 1
+    big.write_bytes(b"y" * 64)
+    os.utime(big, ns=(old + 10**9, old + 10**9))
+    assert M.sha256(big) == hashlib.sha256(b"y" * 64).hexdigest() and len(calls) == 2
+    small = tmp_path / "small.txt"
+    small.write_bytes(b"z")
+    os.utime(small, ns=(old, old))
+    M.sha256(small)
+    M.sha256(small)
+    assert len(calls) == 3  # small files: in this run only
+
+
+def test_where_the_matches_go_chosen_before_stays_and_works_without_a_library(tmp_path, monkeypatch):
+    """The folder a task ran with last time wins over the default; the default follows the user's library, and without
+    one (the tool used on its own) it is a folder in the 3DHeat data folder."""
+    pytest.importorskip("tkinter")
+    from types import SimpleNamespace
+
+    gui = importlib.import_module(f"{PKG}.app.gui")
+    window = next(c for c in vars(gui).values() if isinstance(c, type) and "_task_values" in vars(c))
+    task = app_spec.Task("t", "Convert", [app_spec.Input("out", "Where the matches go", "folder",
+                                                         default=lambda levels: str(app_paths.converted_dir("cs2")))],
+                         lambda v, levels: [])
+    me = SimpleNamespace(spec=SimpleNamespace(id="heat3d-fake"), levels_var=SimpleNamespace(get=lambda: str(tmp_path)))
+    out = lambda: Path(window._task_values(me, task)["out"])  # noqa: E731
+
+    monkeypatch.delenv("HEAT3D_LEVELS")
+    assert out() == app_paths.data_dir() / "converted" / "cs2"
+
+    settings = app_paths.data_dir() / "library" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps({"root": str(tmp_path / "L"), "outputDir": str(tmp_path / "L" / "Matches")}), encoding="utf-8")
+    assert out() == tmp_path / "L" / "Matches" / "Counter-Strike 2"
+
+    app_spec.save_settings("heat3d-fake", {"tasks": {"t": {"out": str(tmp_path / "mine")}}})
+    assert out() == tmp_path / "mine"

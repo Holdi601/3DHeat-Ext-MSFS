@@ -34,19 +34,29 @@ def data_dir() -> Path:
 
 
 def levels_dir() -> Path:
-    """The folder the viewer reads levels from: `HEAT3D_LEVELS`, else `<data>/levels`."""
+    """
+    The folder the viewer reads levels from: `HEAT3D_LEVELS` (the app names it to the tools it starts),
+    else the user's library (library.py), else `<data>/levels`.
+    """
+    from . import library
+
     given = os.environ.get("HEAT3D_LEVELS", "").strip()
-    return Path(given) if given else data_dir() / "levels"
+    return Path(given) if given else library.levels_dir() or data_dir() / "levels"
 
 
 def converted_dir(game: str) -> Path:
     """
-    Where the 3DHeat library puts and lists a game's converted matches, by its own rule
-    (native/crates/library/src/lib.rs `Settings::default`, jobs.rs `output_dir.join(game)`):
-    `converted/<game>` beside the levels folder when `HEAT3D_LEVELS` is set, else in the app's data folder
+    Where the 3DHeat library puts and lists a game's converted matches: the folder in the user's library
+    (library.py), and where nothing was ever set the app's own default
+    (native/crates/library/src/settings.rs `Settings::default`, `matches_of`): `converted/<game>` beside the levels folder when `HEAT3D_LEVELS` is set, else in the app's data folder
     (`HEAT3D_DATA_DIR`, else `<data>`). A converter's "where the matches go" defaults to it, so what it writes
     shows up in the app by itself. `game` is the game's key (`warthunder`, `readyornot`).
     """
+    from . import library
+
+    own = library.matches_dir(game)
+    if own:
+        return own
     given = os.environ.get("HEAT3D_LEVELS", "").strip()
     data = os.environ.get("HEAT3D_DATA_DIR", "").strip()
     base = Path(given).parent if given else Path(data) if data else data_dir()

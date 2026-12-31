@@ -101,17 +101,24 @@ jobs:
             exit 0
           fi
           notes=$(python3 - <<'PY'
-          import re, os
+          import json, re, os
           v = os.environ["TAG"][1:]
           text = open("CHANGELOG.md", encoding="utf-8").read() if os.path.exists("CHANGELOG.md") else ""
           m = re.search(r"^##+\s*\[?v?" + re.escape(v) + r"\b.*?$(.*?)(?=^##+\s|\Z)", text, re.M | re.S)
+          app = json.load(open("plugin.json", encoding="utf-8")).get("app") if os.path.exists("plugin.json") else None
+          if app:
+              print(f"Needs 3DHeat {app} or newer.\n")
           print((m.group(1).strip() if m else "") or f"Version {v}.")
           PY
           )
+          # A release that needs a newer 3DHeat (`app` in plugin.json) is a pre-release: one from before
+          # that rule only asks for the latest full release and must not get this one.
+          pre=false
+          case "$notes" in "Needs 3DHeat "*) pre=true ;; esac
           if [ "$state" = "none" ]; then
-            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$TAG" --notes "$notes" dl/*
+            gh release create "$TAG" --draft --prerelease=$pre --target "$GITHUB_SHA" --title "$TAG" --notes "$notes" dl/*
           else
-            gh release edit "$TAG" --draft=true --target "$GITHUB_SHA" --notes "$notes"
+            gh release edit "$TAG" --draft=true --prerelease=$pre --target "$GITHUB_SHA" --notes "$notes"
             for a in $(gh release view "$TAG" --json assets -q '.assets[].name'); do gh release delete-asset "$TAG" "$a" -y; done
             gh release upload "$TAG" dl/* --clobber
           fi

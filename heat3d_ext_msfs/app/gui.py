@@ -27,7 +27,9 @@ import time
 import webbrowser
 from pathlib import Path
 
-from . import paths, update
+from . import hidden, lang, paths, update
+from .dialogs import Dialogs
+from .lang import many, tr
 from .manifest import game_status
 from .spec import Spec, Task, game_folders, load_settings, save_settings, standard_checks
 from .theme import BRAND_BAR, HeatBar, Theme, app_id, badge, dot, dpi_aware, load_png, mix, title_bar
@@ -63,7 +65,7 @@ class Model:
         self.levels = paths.levels_dir()
         self.found = game_folders(self.spec)
         self.checks = standard_checks(self.spec, self.found, self.levels)
-        self.status = [game_status(g, self.found.get(g.key), self.levels, self.spec.id)
+        self.status = [game_status(g, self.found.get(g.key), self.levels, self.spec.id, self.spec.version)
                        for g in self.spec.games if g.maps is not None or g.contents is not None]
 
     def problems(self) -> list:
@@ -158,11 +160,17 @@ def fmt_time(s: float) -> str:
 
 def fmt_left(s: float) -> str:
     if s < 50:
-        return "less than a minute left"
+        return tr("less than a minute left")
     m = round(s / 60)
     if m < 60:
-        return f"about {m} min left"
-    return f"about {m // 60} h {m % 60:02d} min left"
+        return tr("about {m} min left", m=m)
+    return tr("about {h} h {m} min left", h=m // 60, m=f"{m % 60:02d}")
+
+
+def sentence(text: str) -> str:
+    """A job's help or a tool's description, as a sentence in the window's language."""
+    text = tr(text)
+    return text[:1].upper() + text[1:] + ("" if not text or text.endswith(".") else ".")
 
 
 def short_name(spec: Spec) -> str:
@@ -173,6 +181,7 @@ def short_name(spec: Spec) -> str:
 # ------------------------------------------------------------------ running
 def selftest(spec: Spec, target: update.Target) -> int:
     """Build the model; with a display, also every page and dialog of the window (CI)."""
+    lang.use(load_settings(spec.id).get("language"), spec.texts)
     m = Model(spec)
     assert m.checks, "no checks"
     for t in spec.tasks:
@@ -180,6 +189,7 @@ def selftest(spec: Spec, target: update.Target) -> int:
     try:
         import tkinter as tk
 
+        hidden.use()
         root = tk.Tk()
         root.withdraw()
     except Exception as e:  # no display (CI on Linux without X): the model is what is tested
@@ -203,15 +213,18 @@ def run(spec: Spec, target: update.Target) -> int:
     app_id(spec.id)
     root = tk.Tk()
     root.withdraw()
-    App(root, spec, target, Model(spec))
+    lang.use(load_settings(spec.id).get("language"), spec.texts)
+    app = App(root, spec, target, Model(spec))
     root.deiconify()
+    root.update()
+    went = update.arrived(target)  # the first start after an update: this window is the proof that it works
+    if went:
+        app.flash(went, "good" if update.WORKED else "warn", 30)
     root.mainloop()
     return 0
 
 
-class App:
-    STEPS = ("Find the game", "Choose", "Work", "Done")
-
+class App(Dialogs):
     def __init__(self, root, spec: Spec, target: update.Target, model: Model, check_updates: bool = True):
         import tkinter as tk
 
@@ -223,6 +236,9 @@ class App:
         self.theme = Theme(root, str(self.settings.get("theme", "system")))
         self.app_cmd = find_app()
         self.page = "setup" if self._blocked() or not (spec.has_maps() or spec.has_content() or spec.tasks) else "choose"
+        ask = next((p for p in spec.pages if p.first is not None and p.first()), None)
+        if ask is not None:
+            self.page = f"own:{ask.id}"
         self.tab = tk.StringVar(value="maps" if spec.has_maps() or spec.has_content() else "tasks")
         self.filter = tk.StringVar(value="todo")
         self.search = tk.StringVar()
@@ -293,7 +309,7 @@ class App:
     def label(self, parent, text: str = "", *, size: float = 10, weight: str = "normal", fg: str = "text",
               bg: str = "bg", wrap: int = 0, family: str | None = None, **kw):
         tk = self.tk
-        lab = tk.Label(parent, text=text, font=self.theme.font(size, weight, family), fg=self.c(fg),
+        lab = tk.Label(parent, text=tr(text), font=self.theme.font(size, weight, family), fg=self.c(fg),
                        bg=self.c(bg), anchor="w", justify="left", bd=0, **kw)
         if wrap:
             lab.config(wraplength=self.theme.px(wrap))
@@ -312,7 +328,7 @@ class App:
     def button(self, parent, text: str, command, kind: str = "Secondary", surface: str = "", big: bool = False, **kw):
         from tkinter import ttk
 
-        return ttk.Button(parent, text=text, command=command, style=f"{surface}{'Big.' if big else ''}{kind}.TButton",
+        return ttk.Button(parent, text=tr(text), command=command, style=f"{surface}{'Big.' if big else ''}{kind}.TButton",
                           cursor="hand2", takefocus=True, **kw)
 
     def link(self, parent, text: str, command, bg: str = "bg", fg: str = "accent"):
@@ -324,7 +340,7 @@ class App:
 
     def flash(self, text: str, tone: str = "dim", seconds: float = 10) -> None:
         try:
-            self.flash_label.config(text=text, fg=self.c(tone))
+            self.flash_label.config(text=tr(text), fg=self.c(tone))
         except Exception:
             return
         if self.flash_after:
@@ -411,6 +427,17 @@ class App:
                 w.bind("<Button-1>", lambda e, i=i: self._step_click(i))
             self.step_rows.append((row, mark, lab))
 
+        # the tool's own pages
+        self.page_rows = {}
+        for i, p in enumerate(self.spec.pages):
+            row = self.frame(rail, "panel", cursor="hand2")
+            row.pack(fill="x", padx=px(10), pady=(px(12) if i == 0 else 1, 1))
+            lab = self.tk.Label(row, text=tr(p.label), bd=0, anchor="w", font=t.font(10), padx=px(10), pady=px(7))
+            lab.pack(side="left", fill="x", expand=True)
+            for w in (row, lab):
+                w.bind("<Button-1>", lambda e, id=p.id: self.show(f"own:{id}"))
+            self.page_rows[p.id] = (row, lab)
+
         # what was found
         self.label(rail, "STATUS", size=8, weight="bold", fg="faint", bg="panel").pack(anchor="w", padx=px(20), pady=(px(18), px(4)))
         self.status_box = self.frame(rail, "panel")
@@ -423,7 +450,7 @@ class App:
         if self.spec.notice:
             self.label(bottom, self.spec.notice, size=8, fg="faint", bg="panel", wrap=210).pack(side="bottom", anchor="w",
                                                                                               pady=(px(10), 0))
-        ttk.Checkbutton(bottom, text="Update automatically", variable=self.auto_var, style="Card.TCheckbutton",
+        ttk.Checkbutton(bottom, text=tr("Update automatically"), variable=self.auto_var, style="Card.TCheckbutton",
                         command=lambda: update.set_auto(self.spec.id, self.auto_var.get())).pack(side="bottom", anchor="w",
                                                                                                  pady=(px(6), 0))
         links = self.frame(bottom, "panel")
@@ -431,6 +458,9 @@ class App:
         self.link(links, "Check for updates", lambda: self.check_updates(manual=True), bg="panel").pack(side="left")
         self.link(links, "☾ Dark" if not t.dark else "☀ Light", self.toggle_theme, bg="panel",
                   fg="dim").pack(side="right")
+        to = lang.other(self.spec.texts)
+        if to is not None:
+            self.link(bottom, lang.SWITCH[to], lambda: self.set_language(to), bg="panel", fg="dim").pack(side="bottom", anchor="w")
         self.tk.Frame(bottom, bg=self.c("line"), height=1).pack(side="bottom", fill="x", pady=(0, px(10)))
 
     def _rail_status(self) -> None:
@@ -445,11 +475,7 @@ class App:
             row.pack(fill="x", pady=px(2))
             d = dot(self.theme, row, self.c(tone), self.c("panel"), 9)
             d.pack(side="left", padx=(px(6), px(8)))
-            text = chk.label
-            if chk.id.startswith("game:"):
-                text = chk.label.replace(" install", "") + (" found" if chk.ok else " not found")
-            elif chk.id == "disk":
-                text = (chk.detail.split(" where")[0] if chk.ok else "Low disk space")
+            text = tr(chk.short or chk.label)
             text = text if len(text) <= 30 else text[:29] + "…"
             lab = self.label(row, text, size=9, fg="dim" if chk.ok else tone, bg="panel")
             lab.pack(side="left", fill="x")
@@ -462,7 +488,7 @@ class App:
         for key, fill, line in (("done", c["accent"], None), ("cur", c["accent_fill"], c["accent"]),
                                 ("todo", c["panel"], c["line_strong"])):
             t.rimg(f"rail.{key}", d, d, d / 2, fill, c["panel"], line, bw=max(1.5, t.px(1.5)))
-        enabled = set() if self.proc is not None else {0, 1} | ({3} if self.run.get("ended") else set())
+        enabled = {2} if self.proc is not None else {0, 1} | ({3} if self.run.get("ended") else set())
         labels = self._step_labels()
         for i, (row, mark, lab) in enumerate(self.step_rows):
             done, cur = i < idx, i == idx
@@ -475,18 +501,18 @@ class App:
                        font=t.font(10, "bold" if cur else "normal"))
 
     def _step_labels(self) -> tuple[str, ...]:
-        third = "Extract"
+        third = tr("Extract")
         task = self.run.get("task")
         if task is not None:
-            third = {"live": "Record" if "record" in task.label.lower() else "Run"}.get(task.kind, "Convert")
+            third = tr({"live": "Record" if "record" in task.label.lower() else "Run"}.get(task.kind, "Convert"))
         elif not (self.spec.has_maps() or self.spec.has_content()):
-            third = "Run"
-        return ("Find the game" if self.spec.games else "Check", "Choose", third, "Done")
+            third = tr("Run")
+        return (tr("Find the game") if self.spec.games else tr("Check"), tr("Choose"), third, tr("Done"))
 
     def _step_click(self, i: int) -> None:
-        if self.proc is not None:
-            return
         page = ("setup", "choose", "run", "done")[i]
+        if self.proc is not None and page != "run":
+            return
         if page == "done" and not self.run.get("ended") or page == "run" and not self.run:
             return
         self.show(page)
@@ -498,6 +524,15 @@ class App:
         save_settings(self.spec.id, self.settings)
         self.theme.set_mode(mode)
         self.build()
+        self.retint()
+
+    def set_language(self, code: str) -> None:
+        self.settings = load_settings(self.spec.id)
+        self.settings["language"] = code
+        save_settings(self.spec.id, self.settings)
+        lang.use(code, self.spec.texts)
+        self.model.refresh()
+        self.build()
 
     def show(self, page: str) -> None:
         self.page = page
@@ -506,12 +541,20 @@ class App:
         self.primary = None
         self.bar = None
         self.log_text = None
-        self._paint_steps(("setup", "choose", "run", "done").index(page))
+        own = page[4:] if page.startswith("own:") else None
+        self._paint_steps(-1 if own else ("setup", "choose", "run", "done").index(page))
+        for id, (row, lab) in self.page_rows.items():
+            bg = self.c("accent_fill" if id == own else "panel")
+            row.config(bg=bg)
+            lab.config(bg=bg, fg=self.c("text" if id == own else "dim"), font=self.theme.font(10, "bold" if id == own else "normal"))
         try:
             self._rail_status()
         except Exception:
             pass
-        getattr(self, f"page_{page}")()
+        if own:
+            next(p for p in self.spec.pages if p.id == own).draw(self)
+        else:
+            getattr(self, f"page_{page}")()
 
     def autowrap(self, lab, parent=None, margin: int = 0):
         """A label whose text wraps at its container's width less `margin`, with the window. The container's
@@ -575,9 +618,9 @@ class App:
         px, spec = self.theme.px, self.spec
         games = ", ".join(g.label for g in spec.games)
         if spec.games and spec.has_maps():
-            sub = f"This tool reads the maps from your own {games} install and puts them where 3DHeat finds them."
+            sub = tr("This tool reads the maps from your own {games} install and puts them where 3DHeat finds them.", games=games)
         elif spec.games:
-            sub = f"This tool turns what {games} leaves on your computer into files 3DHeat opens."
+            sub = tr("This tool turns what {games} leaves on your computer into files 3DHeat opens.", games=games)
         else:
             sub = "Everything this tool needs, and where its results go."
         self.heading(self.body, "Find the game" if spec.games else "Check the setup", sub)
@@ -589,8 +632,8 @@ class App:
         self.primary = lambda: self.show("choose")
         self.button(bar, "Check again", self.refresh, "Ghost").pack(side="right", padx=(0, px(8)))
         if problems:
-            hint = self.label(bar, f"{len(problems)} thing{'s' if len(problems) != 1 else ''} to look at; "
-                              "you can still go on and use what works.", size=9.5, fg="warn")
+            hint = self.label(bar, many(len(problems), "{n} thing to look at; you can still go on and use what works.",
+                                        "{n} things to look at; you can still go on and use what works."), size=9.5, fg="warn")
             hint.pack(side="left", fill="x", expand=True)
             self.wrap_beside(hint, bar)
         else:
@@ -610,7 +653,7 @@ class App:
             row.pack(fill="x", padx=px(4))
             dot(self.theme, row, self.c("good"), self.c("panel")).pack(side="left", padx=(0, px(12)))
             self.label(row, "Also ready:", size=10, weight="bold", bg="panel").pack(side="left", padx=(0, px(8)))
-            text = "   ·   ".join(c.detail.split(" where")[0] if c.id == "disk" else c.label for c in fine)
+            text = "   ·   ".join(tr(c.short or c.label) for c in fine)
             rest = self.label(row, text, size=9.5, fg="dim", bg="panel", wrap=600)
             rest.pack(side="left", fill="x")
             self.autowrap(rest, card, px(220))
@@ -623,7 +666,7 @@ class App:
                                                                          padx=(0, px(12)), pady=(px(5), 0))
         self.label(card, "Where the maps go" if spec.has_maps() else "3DHeat's data folder", size=10.5, weight="bold",
                    bg="panel").grid(row=0, column=1, sticky="w")
-        where = self.label(card, f"{self.levels_var.get()}   — 3DHeat reads its levels from here", size=9.5,
+        where = self.label(card, tr("{folder}   — 3DHeat reads its levels from here", folder=self.levels_var.get()), size=9.5,
                            fg="dim", bg="panel", wrap=560)
         where.grid(row=1, column=1, sticky="we")
         self.autowrap(where, card, px(300))
@@ -682,10 +725,10 @@ class App:
         head = self.label(card, chk.label, size=10.5, weight="bold", bg=bg, wrap=560)
         head.grid(row=0, column=1, sticky="we")
         self.autowrap(head, card, px(300))
-        detail = chk.detail
+        detail = tr(chk.detail)
         url = URL.search(detail or "")
         if not chk.ok and chk.id.startswith("game:"):
-            detail = detail or "Not found on this computer."
+            detail = detail or tr("Not found on this computer.")
         box = self.frame(card, bg)
         box.grid(row=1, column=1, sticky="we")
         dl = self.label(box, detail, size=9.5, fg="dim", bg=bg, wrap=580)
@@ -694,13 +737,14 @@ class App:
         short = self._first_sentence(detail or "")
         if self._compact and short != detail and len(detail) > 120:  # a short window: the gist, the rest on a click
             dl.config(text=short)
+            opened = [False]
             more = self.link(box, "Show more", lambda: None, bg=bg)
             more.pack(anchor="w")
 
             def fold(_=None, lab=dl, link=more, full=detail, gist=short):
-                opened = link.cget("text") == "Show less"
-                lab.config(text=gist if opened else full)
-                link.config(text="Show more" if opened else "Show less")
+                opened[0] = not opened[0]
+                lab.config(text=full if opened[0] else gist)
+                link.config(text=tr("Show less") if opened[0] else tr("Show more"))
 
             more.bind("<Button-1>", fold)
         acts = self.frame(card, bg)
@@ -730,7 +774,7 @@ class App:
             seg = self.frame(self.body)
             seg.pack(anchor="w", pady=(px(2), px(6)))
             for value, text in (("maps", "Maps"), ("tasks", "Replays and more")):
-                ttk.Radiobutton(seg, text=text, value=value, variable=self.tab, style="Chip.TRadiobutton",
+                ttk.Radiobutton(seg, text=tr(text), value=value, variable=self.tab, style="Chip.TRadiobutton",
                                 command=lambda: self.show("choose"), cursor="hand2").pack(side="left", padx=(0, px(6)))
         if self.tab.get() == "maps" and (spec.has_maps() or spec.has_content()):
             self.page_maps()
@@ -756,17 +800,20 @@ class App:
         labels = ", ".join(s["label"] for s in status)
         if not found:
             self.heading(self.body, "Choose maps")
-            self._empty(f"{labels} was not found", "Choose the game's folder, and its maps show up here.",
+            self._empty(tr("{game} was not found", game=labels), "Choose the game's folder, and its maps show up here.",
                         "Choose folder…", lambda: self.choose_game(status[0]["game"]) if status else self.show("setup"))
             return
-        bits = [f"{tot['new']} new"] + ([f"{tot['changed']} changed by a game update"] if tot["changed"] else []) + \
-               ([f"{tot['outdated']} made by an older version"] if tot["outdated"] else []) + [f"{tot['current']} up to date"]
+        bits = [tr("{n} new", n=tot["new"])] + \
+               ([tr("{n} changed by a game update", n=tot["changed"])] if tot["changed"] else []) + \
+               ([tr("{n} made by an older version", n=tot["outdated"])] if tot["outdated"] else []) + \
+               [tr("{n} up to date", n=tot["current"])]
         n_content = sum(len(s.get("content", [])) for s in status)
         new_items = sum((s.get("items") or {}).get("new_count", 0) for s in status)
-        what = f"{n - n_content} maps" + (f" and {n_content} other parts (vehicle lists, models)" if n_content else "")
-        self.heading(self.body, "Choose maps", f"{what} in your {labels} install: " + ", ".join(bits) + "."
-                     + (f" The game has {new_items} new item{'s' if new_items != 1 else ''} (vehicles, weapons) "
-                        "that are not extracted yet." if new_items else ""))
+        what = many(n - n_content, "{n} map", "{n} maps") + \
+            (many(n_content, " and {n} other part (vehicle lists, models)", " and {n} other parts (vehicle lists, models)") if n_content else "")
+        self.heading(self.body, "Choose maps", tr("{what} in your {game} install: {states}.", what=what, game=labels, states=", ".join(bits))
+                     + (many(new_items, " The game has {n} new item (vehicles, weapons) that is not extracted yet.",
+                             " The game has {n} new items (vehicles, weapons) that are not extracted yet.") if new_items else ""))
         if n == 0:
             self._empty("No maps found in this install", "Start the game once and let it finish updating, then check again.",
                         "Check again", self.refresh)
@@ -783,8 +830,8 @@ class App:
 
         row = self.frame(self.body)
         row.pack(fill="x", pady=(0, px(8)))
-        chips = (("todo", f"To do  {todo}"), ("all", f"All  {n}"), ("current", f"Up to date  {tot['current']}")) + \
-                ((("missing", f"Gone  {tot['missing']}"),) if tot["missing"] else ())
+        chips = (("todo", f"{tr('To do')}  {todo}"), ("all", f"{tr('All')}  {n}"), ("current", f"{tr('Up to date')}  {tot['current']}")) + \
+                ((("missing", f"{tr('Gone')}  {tot['missing']}"),) if tot["missing"] else ())
         for value, text in chips:
             ttk.Radiobutton(row, text=text, value=value, variable=self.filter, style="Chip.TRadiobutton",
                             command=self.fill_tree, cursor="hand2").pack(side="left", padx=(0, px(6)))
@@ -803,7 +850,7 @@ class App:
         tree = ttk.Treeview(card, columns=cols, show="headings", selectmode="browse", takefocus=True)
         for col, text, width, stretch, least in (("pick", "", 44, False, 36), ("map", "MAP", 360, True, 160),
                                                  ("state", "STATE", 170, True, 130), ("made", "MADE WITH", 96, False, 70)):
-            tree.heading(col, text=text, anchor="w")
+            tree.heading(col, text=tr(text), anchor="w")
             tree.column(col, width=px(width), minwidth=px(least), stretch=stretch, anchor="center" if col == "pick" else "w")
         sb = ttk.Scrollbar(card, orient="vertical", command=tree.yview)
         tree.configure(yscrollcommand=sb.set)
@@ -867,16 +914,16 @@ class App:
             if not rows:
                 continue
             if multi:
-                tree.insert("", "end", iid=f"game:{s['game']}", values=("", s["label"], f"{len(rows)} maps", ""), tags=("game",))
+                tree.insert("", "end", iid=f"game:{s['game']}", values=("", s["label"], many(len(rows), "{n} map", "{n} maps"), ""), tags=("game",))
             for key, m in rows:
                 title = m["title"] + (f"   · {notes[key]}" if key in notes else "") + \
-                    (f"   · {KIND_TEXT.get(m['kind'], m['kind'])}" if m.get("kind") else "")
+                    (f"   · {tr(KIND_TEXT.get(m['kind'], m['kind']))}" if m.get("kind") else "")
                 pick = "" if m["state"] == "missing" else ("☑" if key in self.checked else "☐")
-                tree.insert("", "end", iid=key, values=(pick, title, STATE_TEXT.get(m["state"], m["state"]),
+                tree.insert("", "end", iid=key, values=(pick, title, tr(STATE_TEXT.get(m["state"], m["state"])),
                                                          m["extracted_version"] or ""), tags=(m["state"],))
         if not tree.get_children():
-            tree.insert("", "end", iid="none", values=("", "Nothing here" + (" matches the search" if q else
-                        " to do: every map is up to date" if f == "todo" else ""), "", ""), tags=("missing",))
+            tree.insert("", "end", iid="none", values=("", tr("Nothing here matches the search" if q else
+                        "Nothing here to do: every map is up to date" if f == "todo" else "Nothing here"), "", ""), tags=("missing",))
         self._update_count()
 
     def _tree_click(self, e) -> None:
@@ -907,9 +954,10 @@ class App:
     def _update_count(self) -> None:
         n = len(self.checked)
         try:
-            self.count_label.config(text=f"{n} selected" if n else "Nothing selected")
-            word = "map" if all("\x1fcontent:" not in k for k in self.checked) else "part"
-            self.go.config(text=f"Extract {n} {word}{'s' if n != 1 else ''}  →" if n else "Extract", state="normal" if n else "disabled")
+            self.count_label.config(text=tr("{n} selected", n=n) if n else tr("Nothing selected"))
+            only_maps = all("\x1fcontent:" not in k for k in self.checked)
+            text = many(n, "Extract {n} map", "Extract {n} maps") if only_maps else many(n, "Extract {n} part", "Extract {n} parts")
+            self.go.config(text=f"{text}  →" if n else tr("Extract"), state="normal" if n else "disabled")
         except Exception:
             pass
 
@@ -930,7 +978,7 @@ class App:
         tasks = self.spec.tasks
         if not (self.spec.has_maps() or self.spec.has_content()):
             self.heading(self.body, "What would you like to do?",
-                         (self.spec.description[0].upper() + self.spec.description[1:] + ".") if self.spec.description
+                         sentence(self.spec.description) if self.spec.description
                          else "Pick a job; its results open in 3DHeat.")
         if not tasks:
             self._empty("Nothing to do here", "This tool has no jobs to run.", "Back", lambda: self.show("setup"))
@@ -1003,7 +1051,7 @@ class App:
         if t.kind == "live":
             self.label(card, "●  runs until you stop it", size=9, fg="bad", bg="panel").pack(anchor="w", pady=(px(2), 0))
         if t.help:
-            h = self.label(card, t.help[0].upper() + t.help[1:] + ("" if t.help.endswith(".") else "."), size=10, fg="dim",
+            h = self.label(card, sentence(t.help), size=10, fg="dim",
                            bg="panel", wrap=600)
             h.pack(fill="x", anchor="w", pady=(px(4), 0))
             self.autowrap(h, card, px(48))
@@ -1019,13 +1067,14 @@ class App:
                 var = self.tk.StringVar(value=vals.get(i.key, ""))
                 vars_[i.key] = var
                 if i.kind == "choice" and i.choices:
-                    shown = [lab for _, lab in i.choices]
-                    cur = next((lab for v, lab in i.choices if v == var.get()), shown[0])
+                    choices = [(v, tr(lab)) for v, lab in i.choices]
+                    shown = [lab for _, lab in choices]
+                    cur = next((lab for v, lab in choices if v == var.get()), shown[0])
                     disp = self.tk.StringVar(value=cur)
                     box = ttk.Combobox(grid, textvariable=disp, values=shown, state="readonly", font=self.theme.font(10))
-                    box.bind("<<ComboboxSelected>>", lambda e, i=i, d=disp, v=var: v.set(
-                        next(val for val, lab in i.choices if lab == d.get())))
-                    var.set(next(v for v, lab in i.choices if lab == cur))
+                    box.bind("<<ComboboxSelected>>", lambda e, all_=choices, d=disp, v=var: v.set(
+                        next(val for val, lab in all_ if lab == d.get())))
+                    var.set(next(v for v, lab in choices if lab == cur))
                     box.grid(row=3 * r + 1, column=0, sticky="we")
                 else:
                     ttk.Entry(grid, textvariable=var, font=self.theme.font(10)).grid(row=3 * r + 1, column=0, sticky="we")
@@ -1042,7 +1091,7 @@ class App:
         acts.pack(side="bottom", fill="x", pady=(px(16), 0))
         default_action = {"run": "Start", "live": "Start", "quick": "Show", "open": "Open"}.get(t.kind, "Start")
         primary = t.kind in ("run", "live")
-        self.button(acts, (t.action or default_action) + ("  →" if primary else ""), lambda t=t: self.start_task(t),
+        self.button(acts, tr(t.action or default_action) + ("  →" if primary else ""), lambda t=t: self.start_task(t),
                     "Primary", "Card.", big=primary).pack(side="right")
         self.primary = lambda t=t: self.start_task(t)
         if t.output and any(i.key == t.output for i in t.inputs):
@@ -1056,11 +1105,11 @@ class App:
         cur = var.get()
         start = cur if cur and Path(cur).is_dir() else (str(Path(cur).parent) if cur else None)
         if i.kind == "folder":
-            v = filedialog.askdirectory(title=i.label, initialdir=start, parent=self.root)
+            v = filedialog.askdirectory(title=tr(i.label), initialdir=start, parent=self.root)
         elif i.kind == "file":
-            v = filedialog.askopenfilename(title=i.label, initialdir=start, parent=self.root)
+            v = filedialog.askopenfilename(title=tr(i.label), initialdir=start, parent=self.root)
         else:
-            v = os.pathsep.join(filedialog.askopenfilenames(title=i.label, initialdir=start, parent=self.root))
+            v = os.pathsep.join(filedialog.askopenfilenames(title=tr(i.label), initialdir=start, parent=self.root))
         if v:
             var.set(v)
 
@@ -1157,15 +1206,17 @@ class App:
             else:
                 self.bar.set(done / total)
                 failed = r.get("failed", 0)
-                self.count_text.config(text=f"{done} of {total}" + (f"  ·  {failed} failed" if failed else ""))
+                self.count_text.config(text=tr("{done} of {total}", done=done, total=total)
+                                       + (f"  ·  {tr('{n} failed', n=failed)}" if failed else ""))
                 stamps = r.get("stamps", [])
                 if self.proc is not None and len(stamps) >= 1 and done < total:
                     per = (stamps[-1] - r["t0"]) / len(stamps)
                     self.eta_label.config(text=fmt_left(per * (total - done) - (time.time() - stamps[-1])))
                 else:
                     self.eta_label.config(text="")
-            self.elapsed_label.config(text=("Recording for " if r.get("kind") == "live" else "Running for ") + fmt_time(elapsed))
-            self.now_label.config(text=r.get("now", ""))
+            self.elapsed_label.config(text=tr("Recording for {time}" if r.get("kind") == "live" else "Running for {time}",
+                                              time=fmt_time(elapsed)))
+            self.now_label.config(text=tr(r.get("now", "")))
             self.last_line.config(text=(r.get("last") or "")[:140])
         except Exception:
             pass
@@ -1181,15 +1232,16 @@ class App:
         maps = r.get("kind") == "maps"
         if stopped:
             kind, title = "stopped", ("Recording stopped" if r.get("kind") == "live" else "Stopped")
-            sub = (f"{ok} map{'s' if ok != 1 else ''} were finished before you stopped." if maps else
+            sub = (many(ok, "{n} map was finished before you stopped.", "{n} maps were finished before you stopped.") if maps else
                    "What was recorded so far is saved." if r.get("kind") == "live" else "The run was stopped.")
         elif maps and failed and ok:
-            kind, title, sub = "partial", f"{ok} map{'s' if ok != 1 else ''} extracted, {failed} failed", "The rest is ready in 3DHeat."
+            kind, sub = "partial", "The rest is ready in 3DHeat."
+            title = many(ok, "{n} map extracted, {failed} failed", "{n} maps extracted, {failed} failed", failed=failed)
         elif failed or code not in (0, None):
             kind, title, sub = "failed", "Something went wrong", "Nothing is lost; you can try again."
         else:
             kind = "ok"
-            title = (f"{ok} map{'s' if ok != 1 else ''} extracted" if maps else "Done")
+            title = many(ok, "{n} map extracted", "{n} maps extracted") if maps else "Done"
             sub = "Open 3DHeat and they are in the Library." if maps else (r.get("done_text") or "The results are ready for 3DHeat.")
         bar = self.action_bar(self.body)
         self.details_link = self.link(bar, "Hide details" if self.show_log else "Show details", self.toggle_log)
@@ -1214,7 +1266,7 @@ class App:
                 text, cmd = "Open in 3DHeat", self.open_app
             else:
                 text, cmd = "Get 3DHeat", lambda: webbrowser.open(APP_PAGE)
-            self.button(acts, text + "  →", cmd, "Primary", big=True).pack(side="left")
+            self.button(acts, tr(text) + "  →", cmd, "Primary", big=True).pack(side="left")
             self.primary = cmd
         else:
             self.button(acts, "Try again", self.retry, "Primary", big=True).pack(side="left")
@@ -1234,10 +1286,10 @@ class App:
         errs = r.get("errors", [])
         lines = [f"• {mid}: {why}" for mid, why in errs[:6]]
         if len(errs) > 6:
-            lines.append(f"• and {len(errs) - 6} more")
+            lines.append(tr("• and {n} more", n=len(errs) - 6))
         if not lines:
             last = next((l for l in reversed(self.log_lines) if re.search(r"error|failed|exception|not found", l, re.I)), "")
-            lines = [last or (self.log_lines[-1] if self.log_lines else f"The run ended with code {r.get('code')}.")]
+            lines = [last or (self.log_lines[-1] if self.log_lines else tr("The run ended with code {code}.", code=r.get("code")))]
         self.label(card, "\n".join(l[:160] for l in lines), size=9.5, fg="text", bg="bad_fill", wrap=820,
                    family=self.theme.mono).pack(anchor="w", pady=(px(4), px(8)))
         what = advice(" ".join(why for _, why in errs) + " " + " ".join(lines), self.spec)
@@ -1268,7 +1320,7 @@ class App:
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.flash("Opening 3DHeat…", "good")
         except OSError as e:
-            self.flash(f"Could not open 3DHeat: {e}", "bad")
+            self.flash(tr("Could not open 3DHeat: {error}", error=e), "bad")
 
     def retry(self) -> None:
         again = self.run.get("again")
@@ -1292,8 +1344,8 @@ class App:
     def choose_game(self, key: str) -> None:
         from tkinter import filedialog
 
-        label = next((g.label for g in self.spec.games if g.key == key), "the game")
-        d = filedialog.askdirectory(title=f"{label}: the folder the game is installed in", parent=self.root)
+        label = next((g.label for g in self.spec.games if g.key == key), tr("the game"))
+        d = filedialog.askdirectory(title=tr("{game}: the folder the game is installed in", game=label), parent=self.root)
         if not d:
             return
         s = load_settings(self.spec.id)
@@ -1301,16 +1353,16 @@ class App:
         save_settings(self.spec.id, s)
         self.model.refresh()
         if self.model.found.get(key) is None:
-            self.flash(f"{label} was not found in that folder. Choose the folder the game is installed in.", "bad")
+            self.flash(tr("{game} was not found in that folder. Choose the folder the game is installed in.", game=label), "bad")
         else:
             self.checked |= {self._key(st["game"], m["id"]) for st in self.model.status for m in st["maps"] if m["state"] in PENDING}
-            self.flash(f"{label} found.", "good")
+            self.flash(tr("{game} found.", game=label), "good")
         self.show(self.page)
 
     def choose_levels(self) -> None:
         from tkinter import filedialog
 
-        d = filedialog.askdirectory(title="Where 3DHeat's maps go", initialdir=self.levels_var.get(), parent=self.root)
+        d = filedialog.askdirectory(title=tr("Where 3DHeat's maps go"), initialdir=self.levels_var.get(), parent=self.root)
         if d:
             self.levels_var.set(d)
             self.refresh()
@@ -1329,7 +1381,7 @@ class App:
             off += len(ids)
         sub_dir = next((g.subdir for g in self.spec.games if g.key in by_game and g.subdir), "")
         out = str(Path(self.levels_var.get()) / sub_dir)
-        self.begin(dict(kind="maps", title=f"Extracting {total} map{'s' if total != 1 else ''}", total=total, out=out,
+        self.begin(dict(kind="maps", title=many(total, "Extracting {n} map", "Extracting {n} maps"), total=total, out=out,
                         sub="Each map is read from your game files and written for 3DHeat. You can keep playing; "
                             "large maps take a few minutes.",
                         again=self.extract_checked), cmds)
@@ -1339,9 +1391,9 @@ class App:
             self.flash("Another job is still running.", "warn")
             return
         vals = {k: str(v.get()).strip() for k, v in self.inputs.get(t.id, {}).items()}
-        missing = [i.label for i in t.inputs if not vals.get(i.key)]
+        missing = [tr(i.label) for i in t.inputs if not vals.get(i.key)]
         if missing:
-            self.flash(f"Fill in: {missing[0]}", "bad")
+            self.flash(tr("Fill in: {field}", field=missing[0]), "bad")
             return
         s = load_settings(self.spec.id)
         s.setdefault("tasks", {})[t.id] = vals
@@ -1357,14 +1409,14 @@ class App:
             return
         live = t.kind == "live"
         self.begin(dict(kind="live" if live else "task", task=t, title=t.label, out=out,
-                        sub=(t.help[0].upper() + t.help[1:] + "." if t.help else "") if not live else
-                        "Play as usual; this window keeps recording until you press Stop."
-                        + (" Closing it keeps recording: the icon by the clock opens it again." if self.spec.tray else ""),
+                        sub=sentence(t.help) if not live else
+                        tr("Play as usual; this window keeps recording until you press Stop.")
+                        + (tr(" Closing it keeps recording: the icon by the clock opens it again.") if self.spec.tray else ""),
                         done_text="The results are in the output folder and open in 3DHeat.",
                         again=lambda t=t: self.start_task(t)), [(cmd, 0)])
         if live and self.proc is not None:
             self.live_task = t
-            self._tray("recording", t.label)
+            self._tray("recording", tr(t.label))
 
     # ------------------------------------------------------------ tray (spec.tray)
     def _tray(self, state: str, what: str | None = None) -> None:
@@ -1399,6 +1451,8 @@ class App:
                 self.root.focus_force()
             except Exception:
                 pass
+            if self.offered is not None:  # found while the window was closed
+                self.update_window(self.offered)
         elif action == "pause":
             if self.proc is not None and self.run.get("kind") == "live":
                 self.pausing = True
@@ -1425,19 +1479,19 @@ class App:
             subprocess.Popen(cmd, env=self._env(), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except OSError as e:
-            self.flash(f"Could not start: {e}", "bad")
+            self.flash(tr("Could not start: {error}", error=e), "bad")
 
     def _quick(self, t: Task, cmd: list[str]) -> None:
-        self.flash(f"{t.label}…", "dim")
+        self.flash(f"{tr(t.label)}…", "dim")
 
         def work():
             try:
                 r = subprocess.run(cmd, env=self._env(), capture_output=True, text=True, encoding="utf-8", errors="replace",
                                    timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                    stdin=subprocess.DEVNULL)
-                text = (r.stdout + ("\n" + r.stderr if r.stderr.strip() else "")).strip() or "(nothing to show)"
+                text = (r.stdout + ("\n" + r.stderr if r.stderr.strip() else "")).strip() or tr("(nothing to show)")
             except (OSError, subprocess.TimeoutExpired) as e:
-                text = f"Could not run it: {e}"
+                text = tr("Could not run it: {error}", error=e)
             self.events.put(("dialog", (t.label, text)))
 
         threading.Thread(target=work, daemon=True).start()
@@ -1503,12 +1557,10 @@ class App:
             self.root.withdraw()
             if not self.hidden_told:
                 self.hidden_told = True
-                self.tray.notify("Still recording. The icon by the clock opens the window, pauses or quits.")
+                self.tray.notify(tr("Still recording. The icon by the clock opens the window, pauses or quits."))
             return
         if self.proc is not None:
-            from tkinter import messagebox
-
-            if not messagebox.askyesno("Still working", "A job is still running. Stop it and close?", parent=self.root):
+            if not self.ask("Still working", "A job is still running. Stop it and close?", "Stop and close", "Go on working"):
                 return
             self.stop()
         self._quit()
@@ -1534,8 +1586,9 @@ class App:
                     self.text_dialog(*data)
                 elif kind == "tray":
                     self._tray_action(data)
-                elif kind == "quit":
-                    self.root.after(800, lambda: os._exit(0))
+                elif kind == "updating":
+                    if data[0] is self.update_win:
+                        data[0].progress(*data[1:])
         except queue.Empty:
             pass
         try:
@@ -1569,7 +1622,7 @@ class App:
         if self.page == "run" and self.run:
             try:
                 self.last_line.config(text=self.run.get("last", "")[:140])
-                self.now_label.config(text=self.run.get("now", ""))
+                self.now_label.config(text=tr(self.run.get("now", "")))
             except Exception:
                 pass
 
@@ -1585,7 +1638,7 @@ class App:
             else:
                 r["failed"] += 1
                 r["errors"].append((d.get("id", "?"), d.get("detail", "")))
-            r["now"] = f"Finished {d.get('id')}" if d.get("state") == "ok" else f"{d.get('id')} failed"
+            r["now"] = tr("Finished {map}" if d.get("state") == "ok" else "{map} failed", map=d.get("id"))
         self._render_progress()
 
     def _exited(self, code: int) -> None:
@@ -1596,6 +1649,8 @@ class App:
             self._next()
             return
         self._finished(code)
+        if self.waiting is not None:
+            self.root.after(300, lambda r=self.waiting: self.apply_update(r))
 
     def _finished(self, code) -> None:
         if self.bar is not None:
@@ -1605,7 +1660,7 @@ class App:
         if r.get("kind") == "live" and self.tray is not None:
             self.tray.show("paused" if self.pausing else "idle")
             if not r.get("stopped"):  # ended by itself (an error): the window says why
-                self.tray.notify("Recording ended.")
+                self.tray.notify(tr("Recording ended."))
                 self.root.deiconify()
         self.pausing = False
         r["ended"] = time.time()
@@ -1624,45 +1679,6 @@ class App:
         except Exception:
             pass
 
-    # ------------------------------------------------------------ dialogs
-    def dialog(self, title: str, width: int = 560):
-        tk = self.tk
-        win = tk.Toplevel(self.root, bg=self.c("bg"))
-        win.title(title)
-        win.transient(self.root)
-        win.resizable(True, True)
-        try:
-            win.iconphoto(False, *self._icons)
-        except Exception:
-            pass
-        title_bar(win, self.theme.dark, self.c("bg") if self.theme.dark else None)
-        win.bind("<Escape>", lambda e: win.destroy())
-        body = self.frame(win)
-        body.pack(fill="both", expand=True, padx=self.theme.px(22), pady=self.theme.px(18))
-        win.update_idletasks()
-        x = self.root.winfo_rootx() + (self.root.winfo_width() - self.theme.px(width)) // 2
-        y = self.root.winfo_rooty() + self.theme.px(80)
-        win.geometry(f"{self.theme.px(width)}x{self.theme.px(420)}+{max(0, x)}+{max(0, y)}")
-        return win, body
-
-    def _text(self, parent, text: str, height: int = 12):
-        card = self.card(parent, pad=8)
-        card.pack(fill="both", expand=True, pady=(self.theme.px(10), self.theme.px(14)))
-        t = self.tk.Text(card, height=height, wrap="word", bg=self.c("panel"), fg=self.c("text"), bd=0,
-                         highlightthickness=0, font=self.theme.font(9.5), selectbackground=self.c("accent_fill"))
-        t.insert("1.0", text)
-        t.config(state="disabled")
-        t.pack(fill="both", expand=True)
-        return t
-
-    def text_dialog(self, title: str, text: str) -> None:
-        win, body = self.dialog(title)
-        self.label(body, title, size=14, weight="bold", family=self.theme.display).pack(anchor="w")
-        row = self.frame(body)
-        row.pack(side="bottom", fill="x")
-        self.button(row, "Close", win.destroy, "Primary").pack(side="right")
-        self._text(body, text)
-
     # ------------------------------------------------------------ updates
     def _bg_update_check(self, manual: bool = False) -> None:
         try:
@@ -1672,62 +1688,18 @@ class App:
         if r is not None:
             self.events.put(("update", r))
         elif manual:
-            self.events.put(("say", f"You have the newest version ({self.spec.version})."))
+            self.events.put(("say", tr("You have the newest version ({version}).", version=self.spec.version)))
 
     def check_updates(self, manual: bool = False) -> None:
         if manual:
             self.flash("Looking for a newer version…", "dim")
         threading.Thread(target=self._bg_update_check, kwargs={"manual": manual}, daemon=True).start()
 
-    def offer_update(self, r: update.Release) -> None:
-        if update.managed():
-            self.flash(f"Version {r.version} is out. Update it in 3DHeat: Extractors.", "accent", 20)
-            return
-        if update.auto_enabled(self.spec.id):
-            self.apply_update(r)
-            return
-        win, body = self.dialog("Update available")
-        self.label(body, f"Version {r.version} is ready", size=15, weight="bold", family=self.theme.display).pack(anchor="w")
-        self.label(body, f"You have {self.spec.version}. What's new:", size=10, fg="dim").pack(anchor="w", pady=(self.theme.px(2), 0))
-        row = self.frame(body)
-        row.pack(side="bottom", fill="x")
-
-        def now():
-            win.destroy()
-            self.apply_update(r)
-
-        def skip():
-            update.skip(self.spec.id, r.version)
-            win.destroy()
-
-        self.button(row, "Update now", now, "Primary").pack(side="right")
-        self.button(row, "Later", win.destroy, "Secondary").pack(side="right", padx=(0, self.theme.px(8)))
-        self.button(row, "Skip this version", skip, "Ghost").pack(side="left")
-        from tkinter import ttk
-
-        ttk.Checkbutton(body, text="Update automatically from now on", variable=self.auto_var,
-                        command=lambda: update.set_auto(self.spec.id, self.auto_var.get())).pack(side="bottom", anchor="w",
-                                                                                                 pady=(0, self.theme.px(8)))
-        self._text(body, r.notes.strip() or "(no release notes)")
-        win.bind("<Return>", lambda e: now())
-
-    def apply_update(self, r: update.Release) -> None:
-        if self.proc is not None:
-            self.flash("The update waits until the job has finished.", "warn")
-            return
-        self.flash(f"Updating to {r.version}…", "accent", 60)
-
-        def work():
-            try:
-                msg = update.apply(self.target, r, restart_args=[] if update.frozen() else None,
-                                   log=lambda s: self.events.put(("say", s)))
-                self.events.put(("say", msg + (" Restarting…" if update.frozen() else " Start the tool again.")))
-                if update.frozen():
-                    self.events.put(("quit", None))
-            except RuntimeError as e:
-                self.events.put(("say", f"Update not applied: {e}"))
-
-        threading.Thread(target=work, daemon=True).start()
+    def leave_for_update(self) -> None:
+        """The new version starts as soon as this program has ended."""
+        if self.tray is not None:
+            self.tray.close()
+        os._exit(0)
 
     # ------------------------------------------------------------ self-test
     def demo(self, what: str) -> None:
@@ -1743,6 +1715,8 @@ class App:
             self.build()
         elif what == "setup":
             self.show("setup")
+        elif what in lang.NAMES:
+            self.set_language(what)
         elif what == "tasks":
             self.tab.set("tasks")
             self.show("choose")
@@ -1767,13 +1741,13 @@ class App:
             self.log_lines = ["[1/12] map one", "failed map_seven: FileNotFoundError: a game file is missing"]
             self.show("done")
         elif what == "update":
-            self.offer_update(update.Release(version="9.9.0", tag="v9.9.0", url="",
+            self.update_window(update.Release(version="9.9.0", tag="v9.9.0", url="",
                                              notes="- Maps load faster\n- A clearer window\n- Fixes for large installs"))
 
     def exercise(self) -> None:
         """Draw every page and dialog once with made-up progress (`--gui-selftest`); runs nothing."""
         root = self.root
-        for page in ("setup", "choose"):
+        for page in ("setup", "choose", *(f"own:{p.id}" for p in self.spec.pages)):
             self.show(page)
             root.update_idletasks()
         if (self.spec.has_maps() or self.spec.has_content()) and self.spec.tasks:
@@ -1799,11 +1773,11 @@ class App:
         self.run = {}
         self.text_dialog("Self-test", "text")
         rel = update.Release(version="99.0.0", tag="v99.0.0", notes="notes", url="")
-        win_before = set(root.winfo_children())
-        if not update.managed() and not update.auto_enabled(self.spec.id):
-            self.offer_update(rel)
-        for w in set(root.winfo_children()) - win_before:
-            w.destroy()
+        box = self.update_window(rel)
+        for stage, why in (("work", ""), ("failed", "no connection"), ("offer", "")):
+            box.stage, box.why = stage, why
+            box.redraw()
+        box.close()
         for w in root.winfo_children():
             if isinstance(w, self.tk.Toplevel):
                 w.destroy()

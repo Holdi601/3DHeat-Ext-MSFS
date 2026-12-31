@@ -5,8 +5,8 @@ The unattended check's manners (`check-new`): it stays out of the way.
                  tool's own `GameSpec.running`), "updating" while it updates (Steam: the app manifest's
                  StateFlags is not 4, or `steamapps/downloading/<appid>` exists; other stores: a file in
                  the install's top two levels written in the last 10 minutes), else None.
-- `lower_priority`  this process at low priority: Windows BELOW_NORMAL and background I/O, Linux nice 10
-                 and idle I/O. Best effort; whatever the system refuses is left as it is.
+- `lower_priority`  this process at low priority: Windows IDLE and low I/O, Linux nice 10 and idle I/O. Best effort;
+                 whatever the system refuses is left as it is.
 
 Nothing here touches a game process: it only reads which programs run (their exe paths).
 """
@@ -193,8 +193,13 @@ def lower_priority() -> None:
             k.GetCurrentProcess.restype = w.HANDLE
             k.SetPriorityClass.argtypes = [w.HANDLE, w.DWORD]
             h = k.GetCurrentProcess()
-            k.SetPriorityClass(h, 0x00004000)  # BELOW_NORMAL_PRIORITY_CLASS
-            k.SetPriorityClass(h, 0x00100000)  # PROCESS_MODE_BACKGROUND_BEGIN: low I/O and memory priority
+            k.SetPriorityClass(h, 0x00000040)  # IDLE_PRIORITY_CLASS
+            # Low I/O priority by itself. Not PROCESS_MODE_BACKGROUND_BEGIN: that also holds the process to 32 MB of
+            # memory, and a check that reads game files then spends most of its time fetching its own pages again.
+            nt = ctypes.windll.ntdll
+            nt.NtSetInformationProcess.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.ULONG]
+            low = w.ULONG(1)  # IoPriorityLow
+            nt.NtSetInformationProcess(h, 33, ctypes.byref(low), ctypes.sizeof(low))  # ProcessIoPriority
             return
         try:
             os.nice(10)
