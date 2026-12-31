@@ -104,7 +104,7 @@ jobs:
           import json, re, os
           v = os.environ["TAG"][1:]
           text = open("CHANGELOG.md", encoding="utf-8").read() if os.path.exists("CHANGELOG.md") else ""
-          m = re.search(r"^##+\s*\[?v?" + re.escape(v) + r"\b.*?$(.*?)(?=^##+\s|\Z)", text, re.M | re.S)
+          m = re.search(r"^##+\s*\[?v?" + re.escape(v) + r"\b.*?$(.*?)(?=^##\s|\Z)", text, re.M | re.S)
           app = json.load(open("plugin.json", encoding="utf-8")).get("app") if os.path.exists("plugin.json") else None
           if app:
               print(f"Needs 3DHeat {app} or newer.\n")
