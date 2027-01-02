@@ -30,6 +30,8 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import check_package  # noqa: E402
 
 
 def platform_key() -> str:
@@ -100,10 +102,7 @@ def build(cfg, spec) -> Path:
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
     entry = work / "entry.py"
-    entry.write_text(
-        f"from {cfg['spec']} import SPEC\nfrom {package}.app.entry import main\nraise SystemExit(main(SPEC))\n",
-        encoding="utf-8",
-    )
+    entry.write_text(check_package.entry_text(cfg, package), encoding="utf-8")  # the tool, and the package check in front
     args = [
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", *window_flags(), "--name", spec.id,
         "--paths", str(ROOT), "--distpath", str(work / "dist"), "--workpath", str(work / "work"), "--specpath", str(work),

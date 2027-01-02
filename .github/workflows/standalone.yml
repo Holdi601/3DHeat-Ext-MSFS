@@ -70,9 +70,42 @@ jobs:
           path: dist-standalone/*
           if-no-files-found: error
           retention-days: 14
+      - name: The made-up example for the package check
+        run: python tools/check_package.py example package-example
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-example-${{ matrix.platform }}
+          path: package-example/
+          if-no-files-found: error
+          retention-days: 14
+
+  package:
+    name: "Package on a clean machine (${{ matrix.platform }})"
+    needs: [plan, build]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      # no setup-python and no install: only the download and what the system itself has
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: standalone-${{ matrix.platform }}
+          path: pkg
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-example-${{ matrix.platform }}
+          path: example
+      - name: Every module loads, the made-up example runs
+        shell: bash
+        run: |
+          py=$(command -v python3 || command -v python)
+          archive=$(ls pkg/*.zip pkg/*.tar.gz 2>/dev/null | head -1)
+          $py -I tools/check_package.py run "$archive" example
 
   draft:
-    needs: [plan, build]
+    needs: [plan, build, package]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
